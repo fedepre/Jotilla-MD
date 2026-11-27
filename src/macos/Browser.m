@@ -1,6 +1,8 @@
 #import "App.h"
 #import "Search.h"
 #import "Calendar.h"
+#include "../core/md_doc.h"
+#include "../core/md_format.h"
 
 @interface JNBrowser () <NSCollectionViewDataSource, NSCollectionViewDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate>
 - (void)layoutViews;
@@ -206,7 +208,7 @@
     if(selected==NSNotFound) { selected=0; _sidebarFilter=nil; } [_sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:selected] byExtendingSelection:NO]; _rebuilding=NO;
 }
 - (NSDictionary *)entryForRecord:(JNRecord *)r {
-    return @{@"id":r.identifier,@"tags":r.tags,@"day":@(r.day),@"created":@(r.createdDay),@"title":r.title,@"titled":@([r.settings[@"has_title"] boolValue]),@"palette":r.settings[@"palette"] ?: @"0",@"color":r.settings[@"color"] ?: @"0",@"cache":[NSString stringWithFormat:@"%lu:%@:%lu",(unsigned long)_cacheEpoch,r.identifier,(unsigned long)r.revision]};
+    return @{@"id":r.identifier,@"filename":r.filename,@"url":[self.app.store URLForRecord:r],@"tags":r.tags,@"day":@(r.day),@"created":@(r.createdDay),@"title":r.displayTitle.length?r.displayTitle:r.title,@"palette":r.settings[@"palette"] ?: @"0",@"color":r.settings[@"color"] ?: @"0",@"cache":[NSString stringWithFormat:@"%lu:%@:%lu",(unsigned long)_cacheEpoch,r.identifier,(unsigned long)r.revision]};
 }
 - (void)recordChanged:(JNRecord *)record {
     if(!self.window.visible) { _needsRefresh=YES; return; }
@@ -242,13 +244,13 @@
         [candidates addObject:entry];
     }
     if(!query.requiresText) { _filtered=candidates; [self applyResults]; return; }
-    _status.stringValue=@"Searching…"; NSURL *directory=self.app.store.directory; __weak JNBrowser *weakSelf=self;
+    _status.stringValue=@"Searching…"; __weak JNBrowser *weakSelf=self;
     NSBlockOperation *operation=[NSBlockOperation new]; __weak NSBlockOperation *weakOperation=operation;
     [operation addExecutionBlock:^{
         NSMutableArray *hits=[NSMutableArray array]; NSUInteger unreadable=0;
         for(NSDictionary *entry in candidates) { @autoreleasepool {
             if(weakOperation.cancelled) return;
-            NSError *error=nil; NSURL *url=[directory URLByAppendingPathComponent:[entry[@"id"] stringByAppendingPathExtension:@"txt"]];
+            NSError *error=nil; NSURL *url=entry[@"url"];
             NSString *excerpt=nil;
             if([query matchesFile:url cancelled:^BOOL { return weakOperation.cancelled; } excerpt:&excerpt error:&error]) { NSMutableDictionary *hit=[entry mutableCopy]; if(excerpt) hit[@"excerpt"]=excerpt; hit[@"terms"]=query.terms; [hits addObject:hit]; } else if(error) ++unreadable;
         } }
@@ -273,14 +275,49 @@
 }
 - (void)requestPreview:(NSDictionary *)entry {
     NSString *key=entry[@"cache"]; if([_previewCache objectForKey:key] || [_pendingPreviews containsObject:key]) return;
-    ++_previewLoads; [_pendingPreviews addObject:key]; NSURL *url=[self.app.store.directory URLByAppendingPathComponent:[entry[@"id"] stringByAppendingPathExtension:@"txt"]]; __weak JNBrowser *weakSelf=self;
+    ++_previewLoads; [_pendingPreviews addObject:key]; NSURL *url=entry[@"url"]; NSString *filename=entry[@"filename"]; __weak JNBrowser *weakSelf=self;
     [_previewQueue addOperationWithBlock:^{ @autoreleasepool {
-        NSFileHandle *file=[NSFileHandle fileHandleForReadingFromURL:url error:NULL]; NSData *data=[file readDataUpToLength:2048 error:NULL]; [file closeAndReturnError:NULL]; NSString *text=nil;
-        for(NSUInteger trim=0;trim<4 && trim<=data.length && !text && data;++trim) text=[[NSString alloc] initWithBytes:data.bytes length:data.length-trim encoding:NSUTF8StringEncoding];
-        text=JNPlain(text ?: @"Preview unavailable"); if([text hasPrefix:@"\uFEFF"]) text=[text substringFromIndex:1];
-        NSString *title=entry[@"title"]; if([entry[@"titled"] boolValue] && [text hasPrefix:@"#"]) { NSRange newline=[text rangeOfString:@"\n"]; NSUInteger end=newline.location==NSNotFound?text.length:newline.location; title=[text substringWithRange:NSMakeRange(1,end-1)]; text=newline.location==NSNotFound?@"":[text substringFromIndex:end+1]; }
-        NSDictionary *preview=@{@"title":title ?: @"",@"body":text};
-        dispatch_async(dispatch_get_main_queue(),^{ JNBrowser *b=weakSelf; if(!b) return; [b->_pendingPreviews removeObject:key]; [b->_previewCache setObject:preview forKey:key cost:(text.length+title.length)*2];
+        NSFileHandle *file=[NSFileHandle fileHandleForReadingFromURL:url error:NULL]; NSData *data=[file readDataUpToLength:4096 error:NULL];
+        if(data.length==4096) {
+            MdDoc probe;
+            if(md_doc_parse(data.bytes,data.length,&probe)==MD_OK && !probe.has_frontmatter) {
+                const char *p=data.bytes;
+                size_t off=(data.length>=3 && (unsigned char)p[0]==0xEF && (unsigned char)p[1]==0xBB && (unsigned char)p[2]==0xBF)?3:0;
+                if(data.length-off>=3 && memcmp(p+off,"---",3)==0) {
+                    NSData *more=[file readDataUpToLength:12288 error:NULL];
+                    if(more.length) { NSMutableData *combined=[data mutableCopy]; [combined appendData:more]; data=combined; }
+                }
+            }
+            md_doc_free(&probe);
+        }
+        [file closeAndReturnError:NULL];
+        NSString *text=nil; NSUInteger usableLen=0;
+        for(NSUInteger trim=0;trim<4 && trim<=data.length && !text && data;++trim) {
+            usableLen=data.length-trim;
+            text=[[NSString alloc] initWithBytes:data.bytes length:usableLen encoding:NSUTF8StringEncoding];
+        }
+        NSString *title=entry[@"title"] ?: @"";
+        NSString *body=@"Preview unavailable";
+        if(text && data) {
+            MdDoc doc;
+            if(md_doc_parse(data.bytes,usableLen,&doc)==MD_OK) {
+                char *derived=NULL;
+                if(md_doc_derive_title(&doc,doc.has_frontmatter?NULL:filename.UTF8String,&derived)==MD_OK && derived) {
+                    if(derived[0]) title=[NSString stringWithUTF8String:derived] ?: title;
+                    free(derived);
+                }
+                char *plain=NULL; size_t plainLen=0;
+                if(md_format_to_plain(md_doc_body(&doc),doc.body_len,&plain,&plainLen)==MD_OK && plain) {
+                    body=[[NSString alloc] initWithBytes:plain length:plainLen encoding:NSUTF8StringEncoding] ?: @"";
+                    free(plain);
+                } else {
+                    body=@"";
+                }
+                md_doc_free(&doc);
+            }
+        }
+        NSDictionary *preview=@{@"title":title ?: @"",@"body":body ?: @""};
+        dispatch_async(dispatch_get_main_queue(),^{ JNBrowser *b=weakSelf; if(!b) return; [b->_pendingPreviews removeObject:key]; [b->_previewCache setObject:preview forKey:key cost:(body.length+title.length)*2];
             for(JNCardItem *item in b->_cards.visibleItems) { JNCard *card=(JNCard *)item.view; if([card.entry[@"cache"] isEqual:key]) card.preview=preview; }
             if(b->_dayPopover.shown) [b->_dayTable reloadData];
         });
@@ -290,7 +327,7 @@
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     NSTextField *field=[table makeViewWithIdentifier:column.identifier owner:self]; if(!field) { field=[NSTextField labelWithString:@""]; field.identifier=column.identifier; field.lineBreakMode=NSLineBreakByTruncatingTail; field.font=[NSFont systemFontOfSize:12]; }
     if(table==_sidebar) { field.stringValue=_sidebarItems[(NSUInteger)row][@"name"]; field.textColor=JNColor(RGB(58,52,43)); }
-    else { NSDictionary *entry=_dayItems[(NSUInteger)row],*preview=[_previewCache objectForKey:entry[@"cache"]]; NSString *title=preview[@"title"]; if(!title.length) title=[preview[@"body"] componentsSeparatedByString:@"\n"].firstObject; field.stringValue=title.length?title:@"Untitled"; [self requestPreview:entry]; }
+    else { NSDictionary *entry=_dayItems[(NSUInteger)row],*preview=[_previewCache objectForKey:entry[@"cache"]]; NSString *title=preview[@"title"]; if(!title.length) title=entry[@"title"]; if(!title.length) title=[preview[@"body"] componentsSeparatedByString:@"\n"].firstObject; field.stringValue=title.length?title:@"Untitled"; [self requestPreview:entry]; }
     return field;
 }
 - (void)tableViewSelectionDidChange:(NSNotification *)notification { if(notification.object==_sidebar && !_rebuilding && _sidebar.selectedRow>=0) { _sidebarFilter=_sidebarItems[(NSUInteger)_sidebar.selectedRow][@"filter"]; [self refresh]; } }

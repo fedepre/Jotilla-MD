@@ -122,7 +122,7 @@
     _wheel=[[JNWheel alloc] initWithFrame:NSMakeRect(28,74,220,220)]; _wheel.picker=self; _wheel.hover=-1;
     [panel.contentView addSubview:_wheel];
     NSView *caption=[[NSView alloc] initWithFrame:NSMakeRect(6,2,264,78)]; caption.wantsLayer=YES; caption.layer.backgroundColor=[NSColor colorWithSRGBRed:0.96 green:0.94 blue:0.89 alpha:1].CGColor; caption.layer.cornerRadius=8; [panel.contentView addSubview:caption positioned:NSWindowBelow relativeTo:_wheel];
-    _mode=[NSTextField labelWithString:_selection.length ? @"Selected text" : @"Note color"]; _mode.frame=NSMakeRect(10,53,244,19); _mode.alignment=NSTextAlignmentCenter; _mode.font=[NSFont systemFontOfSize:11]; _mode.textColor=NSColor.darkGrayColor; [caption addSubview:_mode];
+    _mode=[NSTextField labelWithString:@"Note color"]; _mode.frame=NSMakeRect(10,53,244,19); _mode.alignment=NSTextAlignmentCenter; _mode.font=[NSFont systemFontOfSize:11]; _mode.textColor=NSColor.darkGrayColor; [caption addSubview:_mode];
     _name=[NSTextField labelWithString:@""]; _name.frame=NSMakeRect(8,32,248,21); _name.alignment=NSTextAlignmentCenter; _name.lineBreakMode=NSLineBreakByTruncatingTail; _name.font=[NSFont boldSystemFontOfSize:12]; _name.textColor=NSColor.blackColor; [caption addSubview:_name];
     NSArray *names=@[@"‹",@"☆",@"›"]; SEL actions[]={@selector(previous:),@selector(toggleFavorite:),@selector(next:)};
     for (NSInteger i=0;i<3;++i) {
@@ -137,7 +137,6 @@
 - (void)updatePalette {
     NSInteger p=self.palette; _wheel.palette=p; _wheel.hover=-1;
     _wheel.selected=[_note.record.settings[@"palette"] integerValue]==p ? [_note.record.settings[@"color"] integerValue] : -1;
-    if (_selection.length) _wheel.selected=-1;
     _name.stringValue=JNPaletteName(p); self.window.title=_name.stringValue;
     NSString *favorite=_note.app.store.preferences[@"favorite_palette"];
     _star.title=favorite && favorite.integerValue==p ? @"★" : @"☆";

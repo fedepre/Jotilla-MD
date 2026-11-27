@@ -1,7 +1,8 @@
 #import "../../src/macos/App.h"
-#include <stdio.h>
 #import "../../src/macos/Palette.h"
 #import "../../src/macos/Calendar.h"
+#import "../../src/macos/MarkdownBridge.h"
+#include <stdio.h>
 #include <sys/stat.h>
 
 @interface NSView (PaletteTests)
@@ -70,11 +71,10 @@ static void rightClickPalettes(JNNote *note) {
             check(picker.window.visible && picker.window.parentWindow==note.window,"right-click opens an attached palette");
             check(picker.window.screen==screen && NSContainsRect(screen.visibleFrame,picker.window.frame),"right-click palette stays on its screen");
             check(NSEqualRanges(note.editor.selectedRange,selection),"right-click preserves text selection");
-            check([((NSTextField *)[picker valueForKey:@"mode"]).stringValue isEqual:selection.length ? @"Selected text" : @"Note color"],"right-click selects background or text mode");
-            NSInteger background=[note.record.settings[@"palette"] integerValue];
+            check([((NSTextField *)[picker valueForKey:@"mode"]).stringValue isEqual:@"Note color"],"right-click always targets note background color");
             if(i%3) {
                 [picker step:1]; [picker choose:0];
-                check([note.record.settings[@"palette"] integerValue]==(selection.length ? background : picker.palette),"right-click applies only the requested color mode");
+                check([note.record.settings[@"palette"] integerValue]==picker.palette,"right-click applies background palette");
             } else [picker cancel:nil];
             check(!picker.window.visible && !picker.window.parentWindow,"right-click palette closes cleanly for repeated use");
         }
@@ -96,13 +96,15 @@ static void answerAlert(NSString *buttonTitle, void (^edit)(NSWindow *)) {
 static void denseBrowserChecks(void) {
     NSURL *root=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
     [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:NULL];
-    NSMutableString *ini=[NSMutableString string];
+    NSMutableDictionary *notesState=[NSMutableDictionary dictionary];
     for(NSUInteger i=0;i<300;++i) {
-        NSString *identifier=[NSString stringWithFormat:@"20260101_grid_%03lu",(unsigned long)i];
-        check([@"A realistic note preview\nWith another line." writeToURL:[root URLByAppendingPathComponent:[identifier stringByAppendingPathExtension:@"txt"]] atomically:NO encoding:NSUTF8StringEncoding error:NULL],"write private dense-grid fixture");
-        [ini appendFormat:@"[%@]\nopen=0\ntags=work\n",identifier];
+        NSString *identifier=[NSString stringWithFormat:@"20260101-120000-%04lx",(unsigned long)i];
+        NSString *md=[NSString stringWithFormat:@"---\nid: %@\ntags: [work]\n---\n\nA realistic note preview\nWith another line.\n",identifier];
+        check([md writeToURL:[root URLByAppendingPathComponent:[identifier stringByAppendingPathExtension:@"md"]] atomically:NO encoding:NSUTF8StringEncoding error:NULL],"write dense-grid .md fixture");
+        notesState[identifier]=@{@"open":@"0"};
     }
-    [ini writeToURL:[root URLByAppendingPathComponent:@"notes.ini"] atomically:NO encoding:NSUTF8StringEncoding error:NULL];
+    NSData *state=[NSJSONSerialization dataWithJSONObject:@{@"app":@{},@"notes":notesState} options:0 error:NULL];
+    [state writeToURL:[root URLByAppendingPathComponent:@".jotilla-state.json"] atomically:NO];
     NSError *error=nil; JNApp *app=[JNApp new]; app.store=[[JNStore alloc] initWithDirectory:root error:&error];
     check(app.store.records.count==300,"dense browser loads 300 notes"); [app browse:nil]; pump(0.1);
     JNBrowser *browser=[app valueForKey:@"browser"]; NSCollectionView *cards=[browser valueForKey:@"cards"];
@@ -212,17 +214,98 @@ static void scrollingAndRecallChecks(void) {
     [browser.window orderOut:nil]; [clipboard releaseGlobally];
     [NSFileManager.defaultManager removeItemAtURL:root error:NULL];
 }
+static void markdownEditorChecks(void) {
+    NSURL *root=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSError *error=nil; JNApp *app=[JNApp new]; app.store=[[JNStore alloc] initWithDirectory:root error:&error];
+    check(app.store!=nil,"isolated markdown editor archive");
+    [app installMenu];
+    [app newNote:nil]; JNNote *note=app.notes.allValues.firstObject;
+    [note resizeTo:NSMakeSize(420,340)];
+    [note showAtPointer:NO activate:YES];
+
+    /* Live typing '# ', '## ', '### ' and Enter resetting next line to Body */
+    [note.editor insertText:@"# " replacementRange:NSMakeRange(0,0)];
+    check([[note.editor.typingAttributes objectForKey:JNBlockTypeAttributeName] integerValue]==MD_BLOCK_H1,"typing '# ' activates H1");
+    [note.editor insertText:@"Titolo" replacementRange:note.editor.selectedRange];
+    check([[note.editor.textStorage attribute:JNBlockTypeAttributeName atIndex:0 effectiveRange:NULL] integerValue]==MD_BLOCK_H1,"H1 attribute on typed heading");
+    check([note insertNewlineWithShift:NO],"Enter on heading handled");
+    check([[note.editor.typingAttributes objectForKey:JNBlockTypeAttributeName] integerValue]==MD_BLOCK_PARAGRAPH,"Enter after heading resets next line to Body");
+
+    /* Heading menu commands Cmd+2, Cmd+3, Cmd+0 and undo/redo */
+    [note.editor insertText:@"Sub" replacementRange:note.editor.selectedRange];
+    [note.editor.undoManager removeAllActions];
+    check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"2",19,NSEventModifierFlagCommand)],"Cmd+2 applies H2");
+    NSUInteger subIdx=[note.editor.string rangeOfString:@"Sub"].location;
+    check([[note.editor.textStorage attribute:JNBlockTypeAttributeName atIndex:subIdx effectiveRange:NULL] integerValue]==MD_BLOCK_H2,"line becomes H2");
+    undo(note);
+    check([[note.editor.textStorage attribute:JNBlockTypeAttributeName atIndex:subIdx effectiveRange:NULL] integerValue]==MD_BLOCK_PARAGRAPH,"H2 undo restores paragraph");
+    redo(note);
+    check([[note.editor.textStorage attribute:JNBlockTypeAttributeName atIndex:subIdx effectiveRange:NULL] integerValue]==MD_BLOCK_H2,"H2 redo reapplies H2");
+
+    /* Backspace at col 0 resets heading to Body */
+    note.editor.selectedRange=NSMakeRange(subIdx,0);
+    [note.editor doCommandBySelector:@selector(deleteBackward:)];
+    check([[note.editor.textStorage attribute:JNBlockTypeAttributeName atIndex:subIdx effectiveRange:NULL] integerValue]==MD_BLOCK_PARAGRAPH,"heading reset to paragraph on Backspace");
+    check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"3",20,NSEventModifierFlagCommand)],"Cmd+3 applies H3");
+    check([[note.editor.textStorage attribute:JNBlockTypeAttributeName atIndex:subIdx effectiveRange:NULL] integerValue]==MD_BLOCK_H3,"line becomes H3");
+
+    /* Live typing '- [ ] ' and '- [x] ', Cmd+L toggle, and checking without ~~ in .md */
+    [note.editor moveToEndOfDocument:nil];
+    [note.editor insertText:@"\n- [ ] " replacementRange:note.editor.selectedRange];
+    check([note.editor.string hasSuffix:@"\n\u2610 "],"typing '- [ ] ' converts to unchecked box");
+    [note.editor insertText:@"Fare" replacementRange:note.editor.selectedRange];
+    [note.editor insertText:@"\n- [x] " replacementRange:note.editor.selectedRange];
+    check([note.editor.string hasSuffix:@"\n\u2611 "],"typing '- [x] ' converts to checked box");
+    [note.editor insertText:@"Fatto" replacementRange:note.editor.selectedRange];
+    [note.editor moveToEndOfDocument:nil];
+    [note.editor insertText:@"\nNormale" replacementRange:note.editor.selectedRange];
+    check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"l",37,NSEventModifierFlagCommand)],"Cmd+L toggles line into checklist");
+    check([note.editor.string hasSuffix:@"\n\u2610 Normale"],"Cmd+L adds checkbox prefix");
+    [note toggleChecklistLine:nil];
+    check([note.editor.string hasSuffix:@"\nNormale"],"toggleChecklistLine removes checkbox prefix");
+
+    /* Inline styles + flush to .md */
+    NSRange normalRange=[note.editor.string rangeOfString:@"Normale"];
+    note.editor.selectedRange=NSMakeRange(normalRange.location,3);
+    [note format:command(1)];
+    [note format:command(2)];
+    note.editor.selectedRange=NSMakeRange(normalRange.location+4,3);
+    [note format:command(3)];
+    [note format:command(4)];
+    check([note flush:&error],"flush markdown note");
+    NSString *disk=[NSString stringWithContentsOfURL:[app.store URLForRecord:note.record] encoding:NSUTF8StringEncoding error:&error];
+    check([disk containsString:@"# Titolo\n### Sub\n- [ ] Fare\n- [x] Fatto\n"],"saved .md contains headings and checklists without spurious strike");
+    check(![disk containsString:@"~~Fatto~~"],"checked item has no strikethrough marker in .md");
+    check([disk containsString:@"***Nor***m~~<u>ale</u>~~"],"saved .md contains bold/italic/underline/strike markers");
+
+    /* External .md without frontmatter appears in Explorer with derived title */
+    check(JNWrite([@"# Esterna\nContenuto **esterno**\n" dataUsingEncoding:NSUTF8StringEncoding],[root URLByAppendingPathComponent:@"ai-note.md"],&error),"write external .md");
+    [app reload:nil];
+    [app browse:nil]; pump(0.15);
+    JNBrowser *browser=[app valueForKey:@"browser"];
+    BOOL foundExternal=NO;
+    for(NSDictionary *entry in [browser valueForKey:@"results"]) {
+        if([entry[@"filename"] isEqual:@"ai-note.md"] && [entry[@"title"] isEqual:@"Esterna"]) foundExternal=YES;
+    }
+    check(foundExternal,"external .md without frontmatter appears in Explorer with derived title");
+
+    for(JNNote *n in app.notes.allValues) [n detach];
+    [browser.window orderOut:nil];
+    [NSFileManager.defaultManager removeItemAtURL:root error:NULL];
+}
 static void profile(void) {
     NSURL *root=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
     [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:NULL];
-    NSMutableString *ini=[NSMutableString string];
+    NSMutableDictionary *notesState=[NSMutableDictionary dictionary];
     for(NSUInteger i=0;i<10000;++i) { @autoreleasepool {
-        NSString *identifier=[NSString stringWithFormat:@"20260101_%05lu",(unsigned long)i];
-        NSString *body=[NSString stringWithFormat:@"#Note %lu\r\n%@ — café 🌿\r\n",(unsigned long)i,i%1000==0?@"Needle":@"Ordinary note"];
-        [body writeToURL:[root URLByAppendingPathComponent:[identifier stringByAppendingPathExtension:@"txt"]] atomically:NO encoding:NSUTF8StringEncoding error:NULL];
-        [ini appendFormat:@"[%@]\nopen=0\nhas_title=1\ntags=%@\npalette=0\ncolor=%lu\n",identifier,i%5==0?@"work":@"personal",(unsigned long)(i%6)];
+        NSString *identifier=[NSString stringWithFormat:@"20260101-120000-%04lx",(unsigned long)i];
+        NSString *body=[NSString stringWithFormat:@"---\nid: %@\ntitle: Note %lu\ntags: [%@]\ncolor: %@\n---\n\n%@ — café 🌿\n",
+                        identifier,(unsigned long)i,i%5==0?@"work":@"personal",JNColorNameForPalette(0,(NSInteger)(i%6)),i%1000==0?@"Needle":@"Ordinary note"];
+        [body writeToURL:[root URLByAppendingPathComponent:[identifier stringByAppendingPathExtension:@"md"]] atomically:NO encoding:NSUTF8StringEncoding error:NULL];
+        notesState[identifier]=@{@"open":@"0"};
     } }
-    [ini writeToURL:[root URLByAppendingPathComponent:@"notes.ini"] atomically:NO encoding:NSUTF8StringEncoding error:NULL];
+    NSData *state=[NSJSONSerialization dataWithJSONObject:@{@"app":@{},@"notes":notesState} options:0 error:NULL];
+    [state writeToURL:[root URLByAppendingPathComponent:@".jotilla-state.json"] atomically:NO];
     CFAbsoluteTime started=CFAbsoluteTimeGetCurrent(); NSError *error=nil; JNApp *app=[JNApp new]; app.store=[[JNStore alloc] initWithDirectory:root error:&error];
     check(app.store.records.count==10000,"benchmark loads 10,000 metadata records"); double load=(CFAbsoluteTimeGetCurrent()-started)*1000;
     started=CFAbsoluteTimeGetCurrent(); [app browse:nil]; pump(0.25); JNBrowser *browser=[app valueForKey:@"browser"];
@@ -237,11 +320,11 @@ static void profile(void) {
     double full=(CFAbsoluteTimeGetCurrent()-started)*1000;
     search.stringValue=@""; [browser refresh]; JNRecord *record=app.store.records.firstObject; [app openRecord:record activate:NO]; JNNote *note=app.notes[record.identifier];
     [note.editor insertText:@" first edit" replacementRange:NSMakeRange(note.editor.string.length,0)]; check([note flush:&error],"benchmark initializes native geometry"); pump(0.05);
-    NSUInteger generation=[[browser valueForKey:@"generation"] unsignedIntegerValue]; NSURL *metadata=[root URLByAppendingPathComponent:@"notes.ini"]; struct stat before,after; stat(metadata.fileSystemRepresentation,&before);
+    NSUInteger generation=[[browser valueForKey:@"generation"] unsignedIntegerValue]; NSURL *metadata=[root URLByAppendingPathComponent:@".jotilla-state.json"]; struct stat before,after; stat(metadata.fileSystemRepresentation,&before);
     started=CFAbsoluteTimeGetCurrent(); [note.editor insertText:@" second edit" replacementRange:NSMakeRange(note.editor.string.length,0)]; check([note flush:&error],"benchmark saves a text edit"); double edit=(CFAbsoluteTimeGetCurrent()-started)*1000; stat(metadata.fileSystemRepresentation,&after);
-    check(before.st_ino==after.st_ino && before.st_mtimespec.tv_nsec==after.st_mtimespec.tv_nsec,"body edit does not rewrite metadata");
+    check(before.st_ino==after.st_ino && before.st_mtimespec.tv_nsec==after.st_mtimespec.tv_nsec,"body edit does not rewrite state JSON");
     check(generation==[[browser valueForKey:@"generation"] unsignedIntegerValue],"body edit updates one card without rebuilding search snapshot"); [note detach];
-    printf("PROFILE body edit with 10000 notes: %.1f ms; no metadata replacement or explorer rebuild.\n",edit);
+    printf("PROFILE body edit with 10000 notes: %.1f ms; no state JSON replacement or explorer rebuild.\n",edit);
     printf("PROFILE 10000 notes: metadata %.1f ms; first cards %.1f ms (includes 250 ms event pump); %lu preview loads; tag filter %.1f ms; full-text search %.1f ms.\n",load,first,(unsigned long)previews,tags,full);
     [browser windowShouldClose:browser.window]; [NSFileManager.defaultManager removeItemAtURL:root error:NULL];
 }
@@ -259,12 +342,12 @@ int main(void) { @autoreleasepool {
     NSURL *root=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
     NSError *error=nil; JNApp *app=[JNApp new]; app.store=[[JNStore alloc] initWithDirectory:root error:&error];
     check(app.store!=nil,"isolated UI archive");
-    check(JNWrite([NSData data],[root URLByAppendingPathComponent:@"legacy-empty.txt"],&error),"legacy empty note fixture");
-    check([app.store reload:&error],"reload archive containing legacy empty note");
+    check(JNWrite([NSData data],[root URLByAppendingPathComponent:@"legacy-empty.md"],&error),"empty .md fixture");
+    check([app.store reload:&error],"reload archive containing empty .md note");
     [app newNote:nil];
     JNNote *note=app.notes.allValues.firstObject;
     [app browse:nil];
-    check([[[app valueForKey:@"browser"] valueForKey:@"results"] count]==0,"fresh and legacy empty notes do not appear in explorer");
+    check([[[app valueForKey:@"browser"] valueForKey:@"results"] count]==0,"fresh and empty notes do not appear in explorer");
     answerAlert(@"Save",^(NSWindow *w){ ((NSTextField *)w.initialFirstResponder).stringValue=@"Title only"; }); [note rename:nil];
     check([note flush:&error] && app.store.records.count==1,"title alone is enough to save a note");
     check([[[app valueForKey:@"browser"] valueForKey:@"results"] count]==1,"title-only note appears in explorer");
@@ -292,7 +375,7 @@ int main(void) { @autoreleasepool {
     check(status.visible && status.button.image.isTemplate && NSEqualSizes(status.button.image.size,NSMakeSize(18,18)),"menu-bar icon is a visible Retina-scalable template image");
     check(status.button.title.length==0 && status.length==NSSquareStatusItemLength && status.button.imagePosition==NSImageOnly,"menu-bar item reserves a square icon slot");
     check(status.button.image.TIFFRepresentation.length>0,"menu-bar vector icon renders");
-    capture(status.button.window.contentView,@"menu-bar.png");
+    if(!NSIsEmptyRect(status.button.window.contentView.bounds)) capture(status.button.window.contentView,@"menu-bar.png");
     check(note.window.keyWindow && note.window.firstResponder==note.editor,"note accepts actual text focus");
     rightClickPalettes(note);
     check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"e",14,NSEventModifierFlagCommand)],"Command E dispatches explorer");
@@ -307,10 +390,8 @@ int main(void) { @autoreleasepool {
         check(![before isEqualToAttributedString:note.editor.textStorage],"format changes selected attributes");
         undo(note); check([before isEqualToAttributedString:note.editor.textStorage],"format undo restores mixed attributes"); redo(note);
     }
-    note.editor.selectedRange=NSMakeRange(0,5); CGFloat beforeFont=[[note.editor.textStorage attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] pointSize];
-    [note.editor.undoManager removeAllActions]; [note resizeBy:1]; check([[note.editor.textStorage attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] pointSize]>beforeFont,"selection font size increases"); undo(note);
-    check([[note.editor.textStorage attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] pointSize]==beforeFont,"font size undo");
-    note.editor.selectedRange=NSMakeRange(0,0); NSSize oldSize=note.window.frame.size; [note resizeBy:1]; check(note.window.frame.size.width>oldSize.width,"unselected note resizes");
+    note.editor.selectedRange=NSMakeRange(0,5); NSSize oldSize=note.window.frame.size; [note resizeBy:1];
+    check(note.window.frame.size.width>oldSize.width,"resizeBy resizes note window even with selection");
     [note fold:nil]; check(note.window.frame.size.height==32,"folded height"); [note resizeBy:1]; [note fold:nil]; check(note.window.frame.size.height>oldSize.height,"folded resize preserves expanded dimensions");
     check(![note resizeTo:NSMakeSize(100,50)],"minimum note size enforced");
     NSString *accepted=[note.editor.string copy]; NSMutableString *overflow=[NSMutableString string]; for(NSInteger i=0;i<100;++i) [overflow appendString:@"overflow\n"];
@@ -347,7 +428,7 @@ int main(void) { @autoreleasepool {
     [note rename:nil]; check([note.record.title isEqual:@"Renamed"],"rename dialog saves title");
     answerAlert(@"Cancel",nil); [note rename:nil]; check([note.record.title isEqual:@"Renamed"],"rename cancellation");
     answerAlert(@"Save",^(NSWindow *w){ NSTokenField *field=(NSTokenField *)findView(w.contentView,NSTokenField.class); field.objectValue=@[@"Work",@"café"]; });
-    [note showAtPointer:NO activate:YES]; check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"t",17,NSEventModifierFlagCommand)],"Command T opens tags"); check([note.record.tags isEqual:@"café;work"],"tag dialog normalizes tokens");
+    [note showAtPointer:NO activate:YES]; check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"t",17,NSEventModifierFlagCommand)],"Command T opens tags"); check([note.record.tags isEqual:@"work;café"],"tag dialog normalizes tokens in order");
     note.editor.selectedRange=NSMakeRange(0,0); JNPalette *picker=[[JNPalette alloc] initWithNote:note]; [picker showAtPoint:NSMakePoint(500,500)]; pump(0.15); capture(picker.window.contentView,@"palette.png");
     NSInteger initial=picker.palette; [picker step:1]; [picker step:-1]; check(picker.palette==initial,"palette left/right navigation");
     for(NSInteger p=0;p<POPULAR_PALETTE_COUNT;++p) { NSInteger palette=picker.palette; check(palette>=3 && palette<PALETTE_COUNT,"all popular palettes reachable");
@@ -358,10 +439,10 @@ int main(void) { @autoreleasepool {
     check([note.record.settings[@"palette"] integerValue]==initial && [note.record.settings[@"color"] integerValue]==2 && app.sessionPalette==initial,"background palette applies to note and session");
     picker=[[JNPalette alloc] initWithNote:note]; [picker toggleFavorite:nil]; check([app.store.preferences[@"favorite_palette"] integerValue]==picker.palette,"favorite persists");
     [picker toggleFavorite:nil]; check([app.store.preferences[@"favorite_palette"] integerValue]==-1,"favorite can be cleared");
-    note.editor.selectedRange=NSMakeRange(0,MIN(2,note.editor.string.length)); NSInteger background=[note.record.settings[@"palette"] integerValue];
-    picker=[[JNPalette alloc] initWithNote:note]; [picker step:1]; [picker choose:1]; check([note.record.settings[@"palette"] integerValue]==background,"selected-text color preserves background");
-    check([note flush:&error],"rich edits save"); struct stat txtBefore,txtAfter; NSURL *txt=[app.store URLFor:note.record extension:@"txt"]; stat(txt.fileSystemRepresentation,&txtBefore);
-    note.editor.selectedRange=NSMakeRange(0,1); [note format:command(3)]; check([note flush:&error],"format-only save"); stat(txt.fileSystemRepresentation,&txtAfter); check(txtBefore.st_ino==txtAfter.st_ino,"format-only save leaves TXT unchanged");
+    note.editor.selectedRange=NSMakeRange(0,MIN(2,note.editor.string.length));
+    picker=[[JNPalette alloc] initWithNote:note]; [picker step:1]; NSInteger nextPal=picker.palette; [picker choose:1];
+    check([note.record.settings[@"palette"] integerValue]==nextPal,"palette picker applies note color even with selection");
+    check([note flush:&error],"rich edits save");
     answerAlert(@"Save",^(NSWindow *w){ NSDatePicker *date=(NSDatePicker *)findView(w.contentView,NSDatePicker.class); date.dateValue=[[[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian] dateFromComponents:({ NSDateComponents *c=[NSDateComponents new]; c.year=2028;c.month=2;c.day=29;c; })]; });
     [note showAtPointer:NO activate:YES]; check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"d",2,NSEventModifierFlagCommand)],"Command D opens date picker"); check(note.record.day==20280229,"day picker assigns leap day"); check([note flush:&error],"calendar date saves");
     [app browse:nil]; [browser toggleCalendar:nil]; pump(0.1); JNCalendar *calendar=[browser valueForKey:@"calendar"]; calendar.year=2028; check(calendar.accessibilityChildren.count==366,"calendar exposes every leap-year day to accessibility"); capture(browser.window.contentView,@"calendar.png");
@@ -418,15 +499,16 @@ int main(void) { @autoreleasepool {
     [keyboardWheel keyDown:key(keyboardPicker.window,@"f",3,0)]; check([app.store.preferences[@"favorite_palette"] integerValue]==-1,"wheel F clears favorite");
     [keyboardWheel keyDown:key(keyboardPicker.window,@"",53,0)]; check(!keyboardPicker.window.visible,"wheel Escape dismisses");
     check([note flush:&error],"flush before external reload");
-    check(JNWrite([@"External edit\n" dataUsingEncoding:NSUTF8StringEncoding],[app.store URLFor:note.record extension:@"txt"],&error),"simulate external edit for reload shortcut");
+    check(JNWrite([@"External edit\n" dataUsingEncoding:NSUTF8StringEncoding],[app.store URLForRecord:note.record],&error),"simulate external .md edit for reload shortcut");
     NSString *reloadedID=note.record.identifier; [note showAtPointer:NO activate:YES];
     check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"r",15,NSEventModifierFlagCommand)],"Command R reloads external edits");
-    check([app.notes[reloadedID].editor.string isEqual:@"External edit\n"],"reload prefers changed TXT over stale RTF");
+    check([app.notes[reloadedID].editor.string isEqual:@"External edit"],"reload reads changed .md content");
     for(JNNote *n in app.notes.allValues) { [n detach]; }
     [browser.window orderOut:nil];
     [NSFileManager.defaultManager removeItemAtURL:root error:NULL];
     denseBrowserChecks();
     scrollingAndRecallChecks();
+    markdownEditorChecks();
     if(getenv("JOTILLA_PROFILE")) profile();
     printf("PASS: %u native UI checks.\n",checks);
 } return 0; }

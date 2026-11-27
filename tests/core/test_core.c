@@ -488,6 +488,35 @@ static void test_checkbox_toggle_and_empty_inputs(void) {
     md_blocks_free(&empty_blocks);
 }
 
+static void test_set_extra_yaml(void) {
+    MdDoc doc;
+    md_doc_init(&doc);
+    CHECK(md_doc_set_id(&doc, "20261127-120000-abcd") == MD_OK);
+    CHECK(md_doc_set_extra(NULL, "a", "a: 1") == MD_ERR_INVALID);
+    CHECK(md_doc_set_extra(&doc, NULL, "a: 1") == MD_ERR_INVALID);
+    CHECK(md_doc_set_extra(&doc, "", "a: 1") == MD_ERR_INVALID);
+    CHECK(md_doc_set_extra(&doc, "a", NULL) == MD_ERR_INVALID);
+
+    CHECK(md_doc_set_extra(&doc, "priority", "priority: high") == MD_OK);
+    CHECK(md_doc_set_extra(&doc, "meta", "meta:\n  owner: mario\n  stage: 2") == MD_OK);
+    CHECK(md_doc_set_extra(&doc, "priority", "priority: urgent") == MD_OK);
+    CHECK(doc.extra_count == 2);
+    CHECK_STR_EQ(md_doc_get_extra(&doc, "priority"), "priority: urgent");
+    CHECK_STR_EQ(md_doc_get_extra(&doc, "meta"), "meta:\n  owner: mario\n  stage: 2");
+
+    char *ser = NULL;
+    CHECK(md_doc_serialize(&doc, &ser, NULL) == MD_OK);
+    MdDoc reparsed;
+    CHECK(md_doc_parse(ser, strlen(ser), &reparsed) == MD_OK);
+    CHECK(reparsed.extra_count == 2);
+    CHECK_STR_EQ(md_doc_get_extra(&reparsed, "priority"), "priority: urgent");
+    CHECK_STR_EQ(md_doc_get_extra(&reparsed, "meta"), "meta:\n  owner: mario\n  stage: 2");
+
+    free(ser);
+    md_doc_free(&reparsed);
+    md_doc_free(&doc);
+}
+
 int main(void) {
     test_spec_3_1_roundtrip();
     test_yaml_scalars_tags_bom_crlf();
@@ -497,6 +526,7 @@ int main(void) {
     test_format_blocks_and_inline();
     test_format_nested_and_edge_cases();
     test_checkbox_toggle_and_empty_inputs();
+    test_set_extra_yaml();
 
     printf("core tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

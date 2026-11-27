@@ -11,8 +11,8 @@ FRAMEWORKS := -framework AppKit -framework Carbon -framework ServiceManagement -
 CORE := src/date.c src/colors.c
 CORE_C := src/core/md_doc.c src/core/md_format.c
 MAC := $(filter-out src/macos/main.m,$(wildcard src/macos/*.m))
-OBJECTS := $(CORE:%.c=$(OUT)/%.o) $(MAC:%.m=$(OUT)/%.o)
 CORE_OBJECTS := $(CORE_C:%.c=$(OUT)/%.o)
+OBJECTS := $(CORE:%.c=$(OUT)/%.o) $(CORE_OBJECTS) $(MAC:%.m=$(OUT)/%.o)
 SIGN_IDENTITY ?= -
 
 .PHONY: all run preview test test-core ui-test profile smoke-test analyze universal package

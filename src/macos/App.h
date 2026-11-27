@@ -27,6 +27,8 @@ FOUNDATION_EXPORT NSRect JNConstrainFrame(NSRect frame, NSRect visible);
 - (void)chooseDate:(nullable id)sender;
 - (void)rename:(nullable id)sender;
 - (void)format:(id)sender;
+- (void)setHeadingLevel:(NSInteger)level;
+- (void)toggleChecklistLine:(nullable id)sender;
 - (void)resizeBy:(CGFloat)amount;
 - (void)detach;
 - (NSMenu *)contextMenu;

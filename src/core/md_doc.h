@@ -73,8 +73,9 @@ MdResult md_doc_add_tag(MdDoc *doc, const char *tag);
 void md_doc_clear_tags(MdDoc *doc);
 bool md_doc_has_tag(const MdDoc *doc, const char *tag);
 
-/* Extra unknown YAML field lookup (returns preserved raw_block or NULL). */
+/* Extra unknown YAML field lookup/mutation (returns preserved raw_block or NULL). */
 const char *md_doc_get_extra(const MdDoc *doc, const char *key);
+MdResult md_doc_set_extra(MdDoc *doc, const char *key, const char *raw_block);
 
 /* Utilities */
 /* Derive display title: (1) trimmed doc->title, (2) first '# Heading' in body

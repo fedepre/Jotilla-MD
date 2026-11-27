@@ -1,10 +1,11 @@
 #import "App.h"
 #import "Palette.h"
 #import "Tags.h"
+#import "MarkdownBridge.h"
 #include <wchar.h>
 
-NSColor *JNColor(COLORREF c) {
-    return [NSColor colorWithSRGBRed:GetRValue(c)/255.0 green:GetGValue(c)/255.0 blue:GetBValue(c)/255.0 alpha:1];
+NSColor *JNColor(COLORREF color) {
+    return [NSColor colorWithSRGBRed:GetRValue(color)/255.0 green:GetGValue(color)/255.0 blue:GetBValue(color)/255.0 alpha:1];
 }
 void JNError(NSError *error) { if (error) [NSApp presentError:error]; }
 void JNActivate(void) {
@@ -151,14 +152,39 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
 }
 @end
 
+static NSUInteger countLeadingSpaces(NSString *str, NSUInteger start, NSUInteger end) {
+    NSUInteger sp = 0;
+    while (start + sp < end && [str characterAtIndex:start + sp] == ' ' && sp < 255) ++sp;
+    return sp;
+}
+
+static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger *outIndent, BOOL *outChecked, NSUInteger *outPrefixLen) {
+    NSUInteger end = NSMaxRange(lineContentRange);
+    NSUInteger sp = countLeadingSpaces(str, lineContentRange.location, end);
+    NSUInteger boxPos = lineContentRange.location + sp;
+    if (boxPos < end) {
+        unichar ch = [str characterAtIndex:boxPos];
+        if (ch == 0x2610 || ch == 0x2611) {
+            NSUInteger rem = end - boxPos;
+            if (rem == 1 || [str characterAtIndex:boxPos + 1] == ' ') {
+                if (outIndent) *outIndent = sp;
+                if (outChecked) *outChecked = (ch == 0x2611);
+                if (outPrefixLen) *outPrefixLen = (rem == 1 ? 1 : 2);
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
 @implementation JNNote {
     JNBar *_bar;
     NSScrollView *_scroll;
     NSTimer *_saveTimer;
-    BOOL _dirty, _contentDirty, _formatDirty, _layoutDirty, _ready, _collapsed;
+    BOOL _dirty, _layoutDirty, _ready, _collapsed, _transforming;
     CGFloat _expandedHeight;
     NSInteger _palette, _color;
-    BOOL _customInk, _saveFailed, _scrolling;
+    BOOL _saveFailed, _scrolling;
     JNPalette *_picker;
     JNBarButton *_foldButton, *_dateButton;
     NSTextStorage *_measureText;
@@ -167,6 +193,17 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
 }
 - (BOOL)scrolling { return _scrolling; }
 - (BOOL)collapsed { return _collapsed; }
+
+- (NSColor *)currentInk {
+    return JNColor(palette_ink((int)_palette, (int)_color));
+}
+
+- (NSDictionary<NSAttributedStringKey, id> *)checkboxPrefixAttributesForType:(MdBlockType)blockType {
+    NSMutableDictionary *attrs = [JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, [self currentInk]) mutableCopy];
+    attrs[JNBlockTypeAttributeName] = @(blockType);
+    return attrs;
+}
+
 - (instancetype)initWithRecord:(JNRecord *)record app:(JNApp *)app fresh:(BOOL)fresh error:(NSError **)error {
     NSDictionary *s = record.settings;
     CGFloat width = bounded(s[@"mac_width"] ?: s[@"width"],300,180,4096);
@@ -180,7 +217,6 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
     _scrolling=[(fresh ? app.store.preferences[@"scroll"] : s[@"scroll"]) boolValue];
     _palette = bounded(s[@"palette"],0,0,PALETTE_COUNT-1);
     _color = bounded(s[@"color"],0,0,PALETTE_SIZES[_palette]-1);
-    _customInk = [s[@"custom_ink"] boolValue];
     panel.appearance=[NSAppearance appearanceNamed:NSAppearanceNameAqua]; panel.title = @"Jotilla"; panel.hasShadow=YES; panel.level = NSFloatingWindowLevel;
     panel.hidesOnDeactivate = NO; panel.releasedWhenClosed = NO; panel.delegate = self;
     panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
@@ -210,7 +246,14 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
     _editor = editor; _scroll.documentView = editor; [panel.contentView addSubview:_scroll];
     NSAttributedString *text = fresh ? [[NSAttributedString alloc] initWithString:@""] : [app.store read:record error:error];
     if (!text) return nil;
-    [editor.textStorage setAttributedString:text]; if (!text.length) editor.font = JNFont(14,YES);
+    if (!fresh) {
+        _palette = bounded(record.settings[@"palette"], 0, 0, PALETTE_COUNT - 1);
+        _color = bounded(record.settings[@"color"], 0, 0, PALETTE_SIZES[_palette] - 1);
+    }
+    [editor.textStorage setAttributedString:text];
+    if (!text.length) {
+        editor.typingAttributes = JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, [self currentInk]);
+    }
     JNBorder *border=[[JNBorder alloc] initWithFrame:panel.contentView.bounds]; border.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable; [panel.contentView addSubview:border];
     [self applyTheme]; [editor.undoManager removeAllActions];
     NSRect visible = (NSScreen.mainScreen ?: NSScreen.screens.firstObject).visibleFrame;
@@ -234,23 +277,24 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
     [self.window orderOut:nil];
 }
 - (void)applyTheme {
-    NSColor *paper = JNColor(PALETTES[_palette][_color]), *ink = JNColor(palette_ink((int)_palette,(int)_color));
+    NSColor *paper = JNColor(PALETTES[_palette][_color]), *ink = [self currentInk];
     self.window.backgroundColor = paper; _editor.backgroundColor = paper; _scroll.backgroundColor = paper;
-    if (!_customInk) {
-        [_editor.undoManager disableUndoRegistration];
-        [_editor.textStorage addAttribute:NSForegroundColorAttributeName value:ink range:NSMakeRange(0,_editor.string.length)];
-        [_editor.undoManager enableUndoRegistration];
-    }
+    [_editor.undoManager disableUndoRegistration];
+    [_editor.textStorage addAttribute:NSForegroundColorAttributeName value:ink range:NSMakeRange(0,_editor.string.length)];
+    [_editor.undoManager enableUndoRegistration];
     _editor.insertionPointColor = ink;
     NSMutableDictionary *typing = [_editor.typingAttributes mutableCopy];
-    if (!_customInk) typing[NSForegroundColorAttributeName] = ink;
-    if (!typing[NSFontAttributeName]) typing[NSFontAttributeName] = JNFont(14,YES);
+    typing[NSForegroundColorAttributeName] = ink;
+    if (!typing[JNBlockTypeAttributeName]) typing[JNBlockTypeAttributeName] = @(MD_BLOCK_PARAGRAPH);
+    if (!typing[JNInlineStyleAttributeName]) typing[JNInlineStyleAttributeName] = @(MD_STYLE_NONE);
+    if (!typing[NSFontAttributeName]) typing[NSFontAttributeName] = JNMarkdownFont(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE);
     _editor.typingAttributes = typing;
     _bar.paper = JNColor(_saveFailed ? RGB(235,161,151) : palette_bar(PALETTES[_palette][_color]));
     _bar.ink = _saveFailed ? NSColor.blackColor : JNColor(palette_bar_ink((int)_palette,(int)_color));
     _record.settings[@"palette"]=@(_palette).stringValue; _record.settings[@"color"]=@(_color).stringValue;
-    self.window.title=_record.title.length?_record.title:@"Jotilla";
-    _bar.caption = _saveFailed ? @"Save failed — retry from menu" : _record.title; _bar.needsDisplay = YES;
+    NSString *caption = _record.displayTitle.length ? _record.displayTitle : _record.title;
+    self.window.title = caption.length ? caption : @"Jotilla";
+    _bar.caption = _saveFailed ? @"Save failed — retry from menu" : caption; _bar.needsDisplay = YES;
     for (JNBarButton *button in _bar.subviews) { button.ink=_bar.ink; button.needsDisplay=YES; }
     _foldButton.folded=_collapsed; _dateButton.assigned=_record.day!=0;
     _dateButton.toolTip=_record.day ? [NSString stringWithFormat:@"%04lu-%02lu-%02lu — change day",(unsigned long)(_record.day/10000),(unsigned long)(_record.day/100%100),(unsigned long)(_record.day%100)] : @"Assign a day";
@@ -263,7 +307,77 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
         if (note && ![note flush:&error]) { note->_bar.caption = @"Save failed — retry from menu"; note->_bar.needsDisplay = YES; JNError(error); }
     }];
 }
-- (void)textDidChange:(NSNotification *)notification { (void)notification; if (_ready) { _dirty = _contentDirty = _formatDirty = YES; [self schedule]; } }
+
+- (void)tryMarkdownInputTrigger {
+    NSRange sel = _editor.selectedRange;
+    if (sel.length != 0 || sel.location == 0) return;
+    NSString *str = _editor.string;
+    if ([str characterAtIndex:sel.location - 1] != ' ') return;
+
+    NSRange fullLine = [str lineRangeForRange:sel];
+    BOOL hasNL = fullLine.length > 0 && [str characterAtIndex:NSMaxRange(fullLine) - 1] == '\n';
+    NSUInteger lineEnd = NSMaxRange(fullLine) - (hasNL ? 1 : 0);
+    NSUInteger prefixLen = sel.location - fullLine.location;
+    NSString *prefix = [str substringWithRange:NSMakeRange(fullLine.location, prefixLen)];
+
+    if (lineHasCheckbox(str, NSMakeRange(fullLine.location, lineEnd - fullLine.location), NULL, NULL, NULL)) return;
+
+    MdBlockType targetBlock = MD_BLOCK_PARAGRAPH;
+    NSUInteger triggerLen = 0;
+    NSUInteger indent = 0;
+    if ([prefix isEqual:@"# "]) { targetBlock = MD_BLOCK_H1; triggerLen = 2; }
+    else if ([prefix isEqual:@"## "]) { targetBlock = MD_BLOCK_H2; triggerLen = 3; }
+    else if ([prefix isEqual:@"### "]) { targetBlock = MD_BLOCK_H3; triggerLen = 4; }
+    else {
+        indent = countLeadingSpaces(str, fullLine.location, sel.location);
+        NSString *afterIndent = [prefix substringFromIndex:indent];
+        if ([afterIndent isEqual:@"- [ ] "]) { targetBlock = MD_BLOCK_CHECKBOX_UNCHECKED; triggerLen = 6; }
+        else if ([afterIndent isEqual:@"- [x] "] || [afterIndent isEqual:@"- [X] "]) { targetBlock = MD_BLOCK_CHECKBOX_CHECKED; triggerLen = 6; }
+    }
+    if (targetBlock == MD_BLOCK_PARAGRAPH) return;
+
+    NSColor *ink = [self currentInk];
+    NSRange replaceTarget = NSMakeRange(fullLine.location, lineEnd - fullLine.location);
+    NSMutableAttributedString *replacement = [NSMutableAttributedString new];
+    NSUInteger newCaretOffset = 0;
+
+    if (targetBlock == MD_BLOCK_CHECKBOX_UNCHECKED || targetBlock == MD_BLOCK_CHECKBOX_CHECKED) {
+        NSMutableString *boxPrefix = [NSMutableString stringWithCapacity:indent + 2];
+        for (NSUInteger i = 0; i < indent; ++i) [boxPrefix appendString:@" "];
+        [boxPrefix appendString:(targetBlock == MD_BLOCK_CHECKBOX_CHECKED) ? @"\u2611 " : @"\u2610 "];
+        [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:boxPrefix attributes:[self checkboxPrefixAttributesForType:targetBlock]]];
+        newCaretOffset = indent + 2;
+    }
+
+    NSUInteger restStart = fullLine.location + indent + triggerLen;
+    if (restStart < lineEnd) {
+        NSRange restRange = NSMakeRange(restStart, lineEnd - restStart);
+        [_editor.textStorage enumerateAttributesInRange:restRange options:0 usingBlock:^(NSDictionary<NSAttributedStringKey,id> *attrs, NSRange sub, BOOL *stop) {
+            (void)stop;
+            uint8_t st = (uint8_t)[(attrs[JNInlineStyleAttributeName] ?: @(MD_STYLE_NONE)) unsignedCharValue];
+            [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:[str substringWithRange:sub]
+                                                                                attributes:JNMarkdownAttributes(targetBlock, st, ink)]];
+        }];
+    }
+
+    _transforming = YES;
+    [_editor breakUndoCoalescing];
+    [self replaceRange:replaceTarget with:replacement];
+    _editor.selectedRange = NSMakeRange(fullLine.location + newCaretOffset, 0);
+    _editor.typingAttributes = JNMarkdownAttributes(targetBlock, MD_STYLE_NONE, ink);
+    _transforming = NO;
+}
+
+- (void)textDidChange:(NSNotification *)notification {
+    (void)notification;
+    if (!_ready) return;
+    _dirty = YES;
+    if (!_transforming && ![_editor.undoManager isUndoing] && ![_editor.undoManager isRedoing] && !_editor.hasMarkedText) {
+        [self tryMarkdownInputTrigger];
+    }
+    [self schedule];
+}
+
 - (void)windowDidBecomeKey:(NSNotification *)notification { (void)notification; if (_ready) [self.app rememberNote:self]; }
 - (void)windowDidResignKey:(NSNotification *)notification { (void)notification; if(_ready) { NSError *error=nil; if(![self flush:&error]) JNError(error); } }
 - (void)windowDidChangeScreen:(NSNotification *)notification { (void)notification; [_picker close]; }
@@ -280,14 +394,13 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
     s[@"mac_width"] = @(frame.size.width).stringValue; s[@"mac_height"] = @(_expandedHeight).stringValue;
     s[@"open"] = @"1"; s[@"collapsed"] = _collapsed ? @"1" : @"0";
     s[@"palette"] = @(_palette).stringValue; s[@"color"] = @(_color).stringValue;
-    s[@"custom_ink"] = _customInk ? @"1" : @"0";
     s[@"scroll"] = _scrolling ? @"1" : @"0";
     s[@"opacity"] = @((int)round(self.window.alphaValue*100)).stringValue;
-    BOOL exists = [NSFileManager.defaultManager fileExistsAtPath:[self.app.store URLFor:_record extension:@"txt"].path];
-    BOOL ok = _dirty ? [self.app.store save:_record text:_editor.textStorage writeText:_contentDirty writeRich:_formatDirty error:error] : !exists || [self.app.store saveMetadata:error];
+    BOOL exists = [NSFileManager.defaultManager fileExistsAtPath:[self.app.store URLForRecord:_record].path];
+    BOOL ok = _dirty ? [self.app.store save:_record text:_editor.textStorage error:error] : !exists || [self.app.store saveMetadata:error];
     _saveFailed=!ok;
     if(!ok) [self applyTheme];
-    if (ok) { BOOL changed = _dirty; _dirty = _contentDirty = _formatDirty = _layoutDirty = NO; [self applyTheme]; if (changed) [self.app changedRecord:_record]; }
+    if (ok) { BOOL changed = _dirty; _dirty = _layoutDirty = NO; [self applyTheme]; if (changed) [self.app changedRecord:_record]; }
     return ok;
 }
 - (void)showAtPointer:(BOOL)pointer activate:(BOOL)activate {
@@ -322,7 +435,7 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
     (void)sender; NSString *title = JNAsk(@"Note title",_record.title);
     if (!title) return;
     [self setTitleValue:[[JNPlain(title) componentsSeparatedByString:@"\n"] componentsJoinedByString:@" "]];
-    _dirty = _contentDirty = YES; [self applyTheme]; [self schedule];
+    _dirty = YES; [self applyTheme]; [self schedule];
 }
 - (void)tags:(id)sender {
     (void)sender; NSString *input = JNEditTags(_record,self.app.store);
@@ -365,47 +478,250 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
     [[_editor.undoManager prepareWithInvocationTarget:self] replaceRange:NSMakeRange(range.location,nextLength) with:before];
     [_editor.textStorage replaceCharactersInRange:range withAttributedString:replacement]; _measureText=nil;
     [_editor setSelectedRange:NSMakeRange(range.location,nextLength)];
-    _dirty = _formatDirty = YES; if(![before.string isEqual:replacement.string]) _contentDirty=YES; [self schedule];
+    _dirty = YES; [self schedule];
 }
 - (void)format:(id)sender {
     if(_collapsed) return;
-    NSRange range = _editor.selectedRange; NSInteger command = [sender tag];
-    NSMutableAttributedString *selection = range.length ? [[_editor.textStorage attributedSubstringFromRange:range] mutableCopy] : [[NSMutableAttributedString alloc] initWithString:@" " attributes:_editor.typingAttributes];
-    if (command == 3 || command == 4) {
-        NSString *key = command == 3 ? NSUnderlineStyleAttributeName : NSStrikethroughStyleAttributeName;
-        NSInteger value = [[selection attribute:key atIndex:0 effectiveRange:NULL] integerValue] ? 0 : NSUnderlineStyleSingle;
-        [selection addAttribute:key value:@(value) range:NSMakeRange(0,selection.length)];
-    } else {
-        NSFontManager *manager = NSFontManager.sharedFontManager; NSFontTraitMask trait = command == 1 ? NSBoldFontMask : NSItalicFontMask;
-        NSFont *first = [selection attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] ?: JNFont(14,YES);
-        BOOL remove = ([manager traitsOfFont:first] & trait) != 0;
-        [selection enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0,selection.length) options:0 usingBlock:^(NSFont *font, NSRange run, BOOL *stop) {
-            (void)stop; font = font ?: first;
-            [selection addAttribute:NSFontAttributeName value:remove ? [manager convertFont:font toNotHaveTrait:trait] : [manager convertFont:font toHaveTrait:trait] range:run];
-        }];
+    NSRange range = _editor.selectedRange;
+    NSInteger command = [sender tag];
+    uint8_t bit = MD_STYLE_NONE;
+    switch (command) {
+    case 1: bit = MD_STYLE_BOLD; break;
+    case 2: bit = MD_STYLE_ITALIC; break;
+    case 3: bit = MD_STYLE_UNDERLINE; break;
+    case 4: bit = MD_STYLE_STRIKE; break;
+    default: return;
     }
-    if(range.length) [self replaceRange:range with:selection]; else [self setTypingStyle:[selection attributesAtIndex:0 effectiveRange:NULL]];
+    NSColor *ink = [self currentInk];
+    if (range.length == 0) {
+        MdBlockType bt = (MdBlockType)[(_editor.typingAttributes[JNBlockTypeAttributeName] ?: @(MD_BLOCK_PARAGRAPH)) integerValue];
+        uint8_t cur = (uint8_t)[(_editor.typingAttributes[JNInlineStyleAttributeName] ?: @(MD_STYLE_NONE)) unsignedCharValue];
+        uint8_t next = (uint8_t)(cur ^ bit);
+        [self setTypingStyle:JNMarkdownAttributes(bt, next, ink)];
+        return;
+    }
+
+    NSString *str = _editor.string;
+    NSDictionary *firstAttrs = [_editor.textStorage attributesAtIndex:range.location effectiveRange:NULL];
+    uint8_t firstStyle = (uint8_t)[(firstAttrs[JNInlineStyleAttributeName] ?: @(MD_STYLE_NONE)) unsignedCharValue];
+    BOOL remove = (firstStyle & bit) != 0;
+
+    NSMutableAttributedString *selection = [[NSMutableAttributedString alloc] initWithAttributedString:[_editor.textStorage attributedSubstringFromRange:range]];
+    [_editor.textStorage enumerateAttributesInRange:range options:0 usingBlock:^(NSDictionary<NSAttributedStringKey,id> *attrs, NSRange sub, BOOL *stop) {
+        (void)stop;
+        MdBlockType bt = (MdBlockType)[(attrs[JNBlockTypeAttributeName] ?: @(MD_BLOCK_PARAGRAPH)) integerValue];
+        uint8_t cur = (uint8_t)[(attrs[JNInlineStyleAttributeName] ?: @(MD_STYLE_NONE)) unsignedCharValue];
+        uint8_t next = remove ? (uint8_t)(cur & (uint8_t)(~bit)) : (uint8_t)(cur | bit);
+
+        NSUInteger pos = sub.location;
+        NSUInteger end = NSMaxRange(sub);
+        while (pos < end) {
+            NSRange lineRange = [str lineRangeForRange:NSMakeRange(pos, 0)];
+            BOOL hasNL = lineRange.length > 0 && [str characterAtIndex:NSMaxRange(lineRange) - 1] == '\n';
+            NSUInteger contentEnd = NSMaxRange(lineRange) - (hasNL ? 1 : 0);
+            NSUInteger segEnd = MIN(end, NSMaxRange(lineRange));
+
+            NSUInteger indent = 0, pLen = 0;
+            BOOL checked = NO;
+            if (lineHasCheckbox(str, NSMakeRange(lineRange.location, contentEnd - lineRange.location), &indent, &checked, &pLen)) {
+                NSUInteger prefixEnd = lineRange.location + indent + pLen;
+                if (pos < prefixEnd) {
+                    NSUInteger pChunkEnd = MIN(segEnd, prefixEnd);
+                    NSRange localP = NSMakeRange(pos - range.location, pChunkEnd - pos);
+                    [selection setAttributes:[self checkboxPrefixAttributesForType:bt] range:localP];
+                    pos = pChunkEnd;
+                }
+            }
+            if (pos < segEnd) {
+                NSRange localBody = NSMakeRange(pos - range.location, segEnd - pos);
+                [selection setAttributes:JNMarkdownAttributes(bt, next, ink) range:localBody];
+                pos = segEnd;
+            }
+        }
+    }];
+    [self replaceRange:range with:selection];
 }
+
+- (void)setHeadingLevel:(NSInteger)level {
+    if (_collapsed) return;
+    MdBlockType targetType = MD_BLOCK_PARAGRAPH;
+    if (level == 1) targetType = MD_BLOCK_H1;
+    else if (level == 2) targetType = MD_BLOCK_H2;
+    else if (level == 3) targetType = MD_BLOCK_H3;
+
+    NSColor *ink = [self currentInk];
+    NSRange sel = _editor.selectedRange;
+    NSString *str = _editor.string;
+    NSRange linesRange = [str lineRangeForRange:sel];
+
+    if (linesRange.length == 0) {
+        MdBlockType curBT = (MdBlockType)[(_editor.typingAttributes[JNBlockTypeAttributeName] ?: @(MD_BLOCK_PARAGRAPH)) integerValue];
+        uint8_t curSt = (uint8_t)[(_editor.typingAttributes[JNInlineStyleAttributeName] ?: @(MD_STYLE_NONE)) unsignedCharValue];
+        MdBlockType finalType = (targetType != MD_BLOCK_PARAGRAPH && curBT == targetType) ? MD_BLOCK_PARAGRAPH : targetType;
+        [self setTypingStyle:JNMarkdownAttributes(finalType, curSt, ink)];
+        return;
+    }
+
+    NSMutableArray<NSValue *> *lineRanges = [NSMutableArray array];
+    BOOL allMatch = (targetType != MD_BLOCK_PARAGRAPH);
+    NSUInteger pos = linesRange.location;
+    NSUInteger limit = NSMaxRange(linesRange);
+    while (pos < limit) {
+        NSRange lr = [str lineRangeForRange:NSMakeRange(pos, 0)];
+        [lineRanges addObject:[NSValue valueWithRange:lr]];
+        MdBlockType bt = (MdBlockType)[([_editor.textStorage attribute:JNBlockTypeAttributeName atIndex:lr.location effectiveRange:NULL] ?: @(MD_BLOCK_PARAGRAPH)) integerValue];
+        if (bt != targetType) allMatch = NO;
+        pos = NSMaxRange(lr);
+    }
+    MdBlockType finalType = allMatch ? MD_BLOCK_PARAGRAPH : targetType;
+
+    NSMutableAttributedString *replacement = [NSMutableAttributedString new];
+    for (NSValue *val in lineRanges) {
+        NSRange lr = val.rangeValue;
+        BOOL hasNL = lr.length > 0 && [str characterAtIndex:NSMaxRange(lr) - 1] == '\n';
+        NSUInteger contentEnd = NSMaxRange(lr) - (hasNL ? 1 : 0);
+        NSUInteger start = lr.location;
+        NSUInteger indent = 0, pLen = 0;
+        if (lineHasCheckbox(str, NSMakeRange(lr.location, contentEnd - lr.location), &indent, NULL, &pLen)) {
+            if (indent > 0) {
+                [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:[str substringWithRange:NSMakeRange(lr.location, indent)]
+                                                                                    attributes:JNMarkdownAttributes(finalType, MD_STYLE_NONE, ink)]];
+            }
+            start = lr.location + indent + pLen;
+        }
+        if (start < contentEnd) {
+            [_editor.textStorage enumerateAttributesInRange:NSMakeRange(start, contentEnd - start) options:0 usingBlock:^(NSDictionary<NSAttributedStringKey,id> *attrs, NSRange sub, BOOL *stop) {
+                (void)stop;
+                uint8_t st = (uint8_t)[(attrs[JNInlineStyleAttributeName] ?: @(MD_STYLE_NONE)) unsignedCharValue];
+                [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:[str substringWithRange:sub]
+                                                                                    attributes:JNMarkdownAttributes(finalType, st, ink)]];
+            }];
+        }
+        if (hasNL) {
+            [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n"
+                                                                                attributes:JNMarkdownAttributes(finalType, MD_STYLE_NONE, ink)]];
+        }
+    }
+
+    [_editor breakUndoCoalescing];
+    [self replaceRange:linesRange with:replacement];
+    NSUInteger newCaret = MIN(linesRange.location + replacement.length, sel.location);
+    if (sel.length == 0) {
+        _editor.selectedRange = NSMakeRange(newCaret, 0);
+    }
+    _editor.typingAttributes = JNMarkdownAttributes(finalType, MD_STYLE_NONE, ink);
+}
+
+- (void)headingCommand:(NSMenuItem *)sender {
+    [self setHeadingLevel:sender.tag];
+}
+
+- (void)toggleChecklistLine:(id)sender {
+    (void)sender;
+    if (_collapsed) return;
+    NSColor *ink = [self currentInk];
+    NSRange sel = _editor.selectedRange;
+    NSString *str = _editor.string;
+    NSRange linesRange = [str lineRangeForRange:sel];
+
+    if (linesRange.length == 0) {
+        NSAttributedString *box = [[NSAttributedString alloc] initWithString:@"\u2610 " attributes:[self checkboxPrefixAttributesForType:MD_BLOCK_CHECKBOX_UNCHECKED]];
+        [_editor breakUndoCoalescing];
+        [self replaceRange:NSMakeRange(sel.location, 0) with:box];
+        _editor.selectedRange = NSMakeRange(sel.location + 2, 0);
+        _editor.typingAttributes = JNMarkdownAttributes(MD_BLOCK_CHECKBOX_UNCHECKED, MD_STYLE_NONE, ink);
+        return;
+    }
+
+    NSMutableArray<NSValue *> *lineRanges = [NSMutableArray array];
+    BOOL allCheckboxes = YES;
+    NSUInteger pos = linesRange.location;
+    NSUInteger limit = NSMaxRange(linesRange);
+    while (pos < limit) {
+        NSRange lr = [str lineRangeForRange:NSMakeRange(pos, 0)];
+        [lineRanges addObject:[NSValue valueWithRange:lr]];
+        BOOL hasNL = lr.length > 0 && [str characterAtIndex:NSMaxRange(lr) - 1] == '\n';
+        NSUInteger contentEnd = NSMaxRange(lr) - (hasNL ? 1 : 0);
+        if (!lineHasCheckbox(str, NSMakeRange(lr.location, contentEnd - lr.location), NULL, NULL, NULL)) {
+            allCheckboxes = NO;
+        }
+        pos = NSMaxRange(lr);
+    }
+
+    NSMutableAttributedString *replacement = [NSMutableAttributedString new];
+    for (NSValue *val in lineRanges) {
+        NSRange lr = val.rangeValue;
+        BOOL hasNL = lr.length > 0 && [str characterAtIndex:NSMaxRange(lr) - 1] == '\n';
+        NSUInteger contentEnd = NSMaxRange(lr) - (hasNL ? 1 : 0);
+        NSUInteger indent = 0, pLen = 0;
+        BOOL checked = NO;
+        BOOL isCB = lineHasCheckbox(str, NSMakeRange(lr.location, contentEnd - lr.location), &indent, &checked, &pLen);
+
+        if (allCheckboxes) {
+            if (indent > 0) {
+                [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:[str substringWithRange:NSMakeRange(lr.location, indent)]
+                                                                                    attributes:JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, ink)]];
+            }
+            NSUInteger bodyStart = lr.location + indent + pLen;
+            if (bodyStart < contentEnd) {
+                [_editor.textStorage enumerateAttributesInRange:NSMakeRange(bodyStart, contentEnd - bodyStart) options:0 usingBlock:^(NSDictionary<NSAttributedStringKey,id> *attrs, NSRange sub, BOOL *stop) {
+                    (void)stop;
+                    uint8_t st = (uint8_t)[(attrs[JNInlineStyleAttributeName] ?: @(MD_STYLE_NONE)) unsignedCharValue];
+                    [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:[str substringWithRange:sub]
+                                                                                        attributes:JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, st, ink)]];
+                }];
+            }
+            if (hasNL) {
+                [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n"
+                                                                                    attributes:JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, ink)]];
+            }
+        } else if (isCB) {
+            [replacement appendAttributedString:[_editor.textStorage attributedSubstringFromRange:lr]];
+        } else {
+            NSUInteger sp = countLeadingSpaces(str, lr.location, contentEnd);
+            NSMutableString *prefixStr = [NSMutableString stringWithCapacity:sp + 2];
+            for (NSUInteger i = 0; i < sp; ++i) [prefixStr appendString:@" "];
+            [prefixStr appendString:@"\u2610 "];
+            [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:prefixStr
+                                                                                attributes:[self checkboxPrefixAttributesForType:MD_BLOCK_CHECKBOX_UNCHECKED]]];
+            NSUInteger bodyStart = lr.location + sp;
+            if (bodyStart < contentEnd) {
+                [_editor.textStorage enumerateAttributesInRange:NSMakeRange(bodyStart, contentEnd - bodyStart) options:0 usingBlock:^(NSDictionary<NSAttributedStringKey,id> *attrs, NSRange sub, BOOL *stop) {
+                    (void)stop;
+                    uint8_t st = (uint8_t)[(attrs[JNInlineStyleAttributeName] ?: @(MD_STYLE_NONE)) unsignedCharValue];
+                    [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:[str substringWithRange:sub]
+                                                                                        attributes:JNMarkdownAttributes(MD_BLOCK_CHECKBOX_UNCHECKED, st, ink)]];
+                }];
+            }
+            if (hasNL) {
+                [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n"
+                                                                                    attributes:JNMarkdownAttributes(MD_BLOCK_CHECKBOX_UNCHECKED, MD_STYLE_NONE, ink)]];
+            }
+        }
+    }
+
+    [_editor breakUndoCoalescing];
+    [self replaceRange:linesRange with:replacement];
+    MdBlockType afterType = allCheckboxes ? MD_BLOCK_PARAGRAPH : MD_BLOCK_CHECKBOX_UNCHECKED;
+    if (sel.length == 0) {
+        NSInteger delta = allCheckboxes ? -2 : 2;
+        NSInteger targetCaret = (NSInteger)sel.location + (lineRanges.count == 1 ? delta : 0);
+        targetCaret = MAX((NSInteger)linesRange.location, MIN((NSInteger)(linesRange.location + replacement.length), targetCaret));
+        _editor.selectedRange = NSMakeRange((NSUInteger)targetCaret, 0);
+    }
+    _editor.typingAttributes = JNMarkdownAttributes(afterType, MD_STYLE_NONE, ink);
+}
+
 - (void)setTypingStyle:(NSDictionary *)attributes { [[_editor.undoManager prepareWithInvocationTarget:self] setTypingStyle:_editor.typingAttributes]; _editor.typingAttributes=attributes; }
 - (void)resizeBy:(CGFloat)amount {
-    NSRange range = _collapsed ? NSMakeRange(0,0) : _editor.selectedRange;
-    if (range.length) {
-        NSMutableAttributedString *text = [[_editor.textStorage attributedSubstringFromRange:range] mutableCopy];
-        [text enumerateAttribute:NSFontAttributeName inRange:NSMakeRange(0,text.length) options:0 usingBlock:^(NSFont *font, NSRange run, BOOL *stop) {
-            (void)stop; font = font ?: JNFont(14,YES);
-            [text addAttribute:NSFontAttributeName value:[NSFontManager.sharedFontManager convertFont:font toSize:MAX(6,MIN(144,font.pointSize+amount*2))] range:run];
-        }];
-        [self replaceRange:range with:text];
-    } else {
-        NSSize size=self.window.frame.size; if(_collapsed) size.height=_expandedHeight;
-        CGFloat factor=amount>0?1.1:1/1.1;
-        NSSize available=(self.window.screen ?: NSScreen.mainScreen).visibleFrame.size; factor=MIN(factor,MIN(available.width/size.width,available.height/size.height));
-        [self resizeTo:NSMakeSize(size.width*factor,size.height*factor)];
-    }
+    NSSize size=self.window.frame.size; if(_collapsed) size.height=_expandedHeight;
+    CGFloat factor=amount>0?1.1:1/1.1;
+    NSSize available=(self.window.screen ?: NSScreen.mainScreen).visibleFrame.size; factor=MIN(factor,MIN(available.width/size.width,available.height/size.height));
+    [self resizeTo:NSMakeSize(size.width*factor,size.height*factor)];
 }
 - (void)setTitleValue:(NSString *)title {
     [[_editor.undoManager prepareWithInvocationTarget:self] setTitleValue:_record.title];
-    _record.title=title; _dirty=_contentDirty=YES; [self applyTheme]; [self schedule];
+    _record.title=title; _record.displayTitle=title; _dirty=YES; [self applyTheme]; [self schedule];
 }
 - (BOOL)insertNewlineWithShift:(BOOL)shift {
     NSTextView *text=_editor; NSRange selection=text.selectedRange;
@@ -413,29 +729,109 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
     NSRange line=[text.string lineRangeForRange:selection];
     NSString *whole=[[text.string substringWithRange:line] stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
     NSString *prefix=[text.string substringWithRange:NSMakeRange(line.location,selection.location-line.location)];
-    if(shift && line.location==0 && [whole hasPrefix:@"#"] && whole.length>1) {
+    if(shift && line.location==0 && [whole hasPrefix:@"#"] && ![whole hasPrefix:@"# "] && whole.length>1) {
         [text breakUndoCoalescing]; [text.undoManager beginUndoGrouping]; [self setTitleValue:[whole substringFromIndex:1]];
         [self replaceRange:line with:[[NSAttributedString alloc] initWithString:@""]];
         [text.undoManager endUndoGrouping]; text.selectedRange=NSMakeRange(0,0); return YES;
     }
+
+    NSColor *ink = [self currentInk];
     BOOL start=shift && [whole isEqual:@"*"] && selection.location==NSMaxRange(line);
-    BOOL todo=[whole hasPrefix:@"☐ "] || [whole hasPrefix:@"☑ "];
-    if(!start && (!todo || prefix.length<2)) return NO;
-    NSMutableDictionary *attributes=[text.typingAttributes mutableCopy]; [attributes removeObjectForKey:NSStrikethroughStyleAttributeName];
-    NSRange range=start || (todo && whole.length==2) ? NSMakeRange(line.location,whole.length) : selection;
-    NSString *value=start ? @"☐ " : whole.length==2 ? @"" : @"\n☐ ";
-    [text breakUndoCoalescing]; [self replaceRange:range with:[[NSAttributedString alloc] initWithString:value attributes:attributes]];
-    text.selectedRange=NSMakeRange(range.location+value.length,0); text.typingAttributes=attributes; return YES;
+    NSUInteger indent = 0, pLen = 0;
+    BOOL hasNL = line.length > 0 && [text.string characterAtIndex:NSMaxRange(line) - 1] == '\n';
+    NSUInteger contentEnd = NSMaxRange(line) - (hasNL ? 1 : 0);
+    BOOL todo = lineHasCheckbox(text.string, NSMakeRange(line.location, contentEnd - line.location), &indent, NULL, &pLen);
+
+    if (start || (todo && prefix.length >= indent + pLen)) {
+        NSRange range;
+        NSMutableAttributedString *value = [NSMutableAttributedString new];
+        if (start) {
+            range = NSMakeRange(line.location, whole.length);
+            [value appendAttributedString:[[NSAttributedString alloc] initWithString:@"\u2610 "
+                                                                          attributes:[self checkboxPrefixAttributesForType:MD_BLOCK_CHECKBOX_UNCHECKED]]];
+        } else if (whole.length == indent + pLen) {
+            range = NSMakeRange(line.location, whole.length);
+            [text breakUndoCoalescing];
+            [self replaceRange:range with:[[NSAttributedString alloc] initWithString:@""]];
+            text.selectedRange = NSMakeRange(line.location, 0);
+            text.typingAttributes = JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, ink);
+            return YES;
+        } else {
+            range = selection;
+            NSMutableString *nlBox = [NSMutableString stringWithCapacity:1 + indent + 2];
+            [nlBox appendString:@"\n"];
+            for (NSUInteger i = 0; i < indent; ++i) [nlBox appendString:@" "];
+            [nlBox appendString:@"\u2610 "];
+            [value appendAttributedString:[[NSAttributedString alloc] initWithString:nlBox
+                                                                          attributes:[self checkboxPrefixAttributesForType:MD_BLOCK_CHECKBOX_UNCHECKED]]];
+        }
+        [text breakUndoCoalescing];
+        [self replaceRange:range with:value];
+        text.selectedRange = NSMakeRange(range.location + value.length, 0);
+        text.typingAttributes = JNMarkdownAttributes(MD_BLOCK_CHECKBOX_UNCHECKED, MD_STYLE_NONE, ink);
+        return YES;
+    }
+
+    if (!shift) {
+        MdBlockType curBT = MD_BLOCK_PARAGRAPH;
+        if (line.length > 0) {
+            curBT = (MdBlockType)[([text.textStorage attribute:JNBlockTypeAttributeName atIndex:line.location effectiveRange:NULL] ?: @(MD_BLOCK_PARAGRAPH)) integerValue];
+        } else {
+            curBT = (MdBlockType)[(text.typingAttributes[JNBlockTypeAttributeName] ?: @(MD_BLOCK_PARAGRAPH)) integerValue];
+        }
+        if (curBT == MD_BLOCK_H1 || curBT == MD_BLOCK_H2 || curBT == MD_BLOCK_H3) {
+            [text breakUndoCoalescing];
+            [self replaceRange:selection with:[[NSAttributedString alloc] initWithString:@"\n" attributes:JNMarkdownAttributes(curBT, MD_STYLE_NONE, ink)]];
+            text.selectedRange = NSMakeRange(selection.location + 1, 0);
+            text.typingAttributes = JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, ink);
+            return YES;
+        }
+    }
+    return NO;
 }
 - (BOOL)textView:(NSTextView *)text doCommandBySelector:(SEL)selector {
     if(selector==@selector(insertNewline:) || selector==@selector(insertLineBreak:)) return [self insertNewlineWithShift:selector==@selector(insertLineBreak:)];
     if(selector==@selector(deleteBackward:) && !text.selectedRange.length) {
         NSRange line=[text.string lineRangeForRange:text.selectedRange];
-        if(text.selectedRange.location==line.location+2 && line.length>=2) {
-            NSString *prefix=[text.string substringWithRange:NSMakeRange(line.location,2)];
-            if([prefix isEqual:@"☐ "] || [prefix isEqual:@"☑ "]) {
-                [self replaceRange:NSMakeRange(line.location,2) with:[[NSAttributedString alloc] initWithString:@""]]; text.selectedRange=NSMakeRange(line.location,0);
-                NSMutableDictionary *attrs=[text.typingAttributes mutableCopy]; [attrs removeObjectForKey:NSStrikethroughStyleAttributeName]; text.typingAttributes=attrs; return YES;
+        BOOL hasNL = line.length > 0 && [text.string characterAtIndex:NSMaxRange(line) - 1] == '\n';
+        NSUInteger contentEnd = NSMaxRange(line) - (hasNL ? 1 : 0);
+        NSUInteger indent = 0, pLen = 0;
+        if (lineHasCheckbox(text.string, NSMakeRange(line.location, contentEnd - line.location), &indent, NULL, &pLen) &&
+            text.selectedRange.location == line.location + indent + pLen) {
+            NSColor *ink = [self currentInk];
+            NSMutableAttributedString *replacement = [NSMutableAttributedString new];
+            if (indent > 0) {
+                [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:[text.string substringWithRange:NSMakeRange(line.location, indent)]
+                                                                                    attributes:JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, ink)]];
+            }
+            NSUInteger bodyStart = line.location + indent + pLen;
+            if (bodyStart < contentEnd) {
+                [text.textStorage enumerateAttributesInRange:NSMakeRange(bodyStart, contentEnd - bodyStart) options:0 usingBlock:^(NSDictionary<NSAttributedStringKey,id> *attrs, NSRange sub, BOOL *stop) {
+                    (void)stop;
+                    uint8_t st = (uint8_t)[(attrs[JNInlineStyleAttributeName] ?: @(MD_STYLE_NONE)) unsignedCharValue];
+                    [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:[text.string substringWithRange:sub]
+                                                                                        attributes:JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, st, ink)]];
+                }];
+            }
+            if (hasNL) {
+                [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n"
+                                                                                    attributes:JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, ink)]];
+            }
+            [self replaceRange:line with:replacement];
+            text.selectedRange = NSMakeRange(line.location + indent, 0);
+            text.typingAttributes = JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, ink);
+            return YES;
+        }
+        if (text.selectedRange.location == line.location) {
+            MdBlockType bt = MD_BLOCK_PARAGRAPH;
+            if (line.length > 0) {
+                bt = (MdBlockType)[([text.textStorage attribute:JNBlockTypeAttributeName atIndex:line.location effectiveRange:NULL] ?: @(MD_BLOCK_PARAGRAPH)) integerValue];
+            } else {
+                bt = (MdBlockType)[(text.typingAttributes[JNBlockTypeAttributeName] ?: @(MD_BLOCK_PARAGRAPH)) integerValue];
+            }
+            if (bt == MD_BLOCK_H1 || bt == MD_BLOCK_H2 || bt == MD_BLOCK_H3) {
+                [self setHeadingLevel:0];
+                return YES;
             }
         }
     }
@@ -444,16 +840,43 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
 - (void)toggleChecklistAt:(NSUInteger)index {
     if(index>=_editor.string.length) return;
     NSRange line=[_editor.string lineRangeForRange:NSMakeRange(index,0)];
-    if(index!=line.location || line.length<2) return;
-    NSString *prefix=[_editor.string substringWithRange:NSMakeRange(index,2)];
-    if(![prefix isEqual:@"☐ "] && ![prefix isEqual:@"☑ "]) return;
-    NSRange selection=_editor.selectedRange;
-    NSMutableAttributedString *replacement=[[_editor.textStorage attributedSubstringFromRange:line] mutableCopy];
-    BOOL checked=[prefix isEqual:@"☐ "];
-    [replacement replaceCharactersInRange:NSMakeRange(0,1) withString:checked ? @"☑" : @"☐"];
-    [replacement removeAttribute:NSStrikethroughStyleAttributeName range:NSMakeRange(0,replacement.length)];
-    if(checked && replacement.length>2) [replacement addAttribute:NSStrikethroughStyleAttributeName value:@(NSUnderlineStyleSingle) range:NSMakeRange(2,replacement.length-2)];
-    [_editor breakUndoCoalescing]; [self replaceRange:line with:replacement]; _editor.selectedRange=selection;
+    BOOL hasNL = line.length > 0 && [_editor.string characterAtIndex:NSMaxRange(line) - 1] == '\n';
+    NSUInteger contentEnd = NSMaxRange(line) - (hasNL ? 1 : 0);
+    NSUInteger indent = 0, pLen = 0;
+    BOOL wasChecked = NO;
+    if (!lineHasCheckbox(_editor.string, NSMakeRange(line.location, contentEnd - line.location), &indent, &wasChecked, &pLen)) return;
+    if (index != line.location + indent) return;
+
+    NSRange selection = _editor.selectedRange;
+    BOOL checked = !wasChecked;
+    MdBlockType newType = checked ? MD_BLOCK_CHECKBOX_CHECKED : MD_BLOCK_CHECKBOX_UNCHECKED;
+    NSColor *ink = [self currentInk];
+
+    NSMutableAttributedString *replacement = [NSMutableAttributedString new];
+    NSMutableString *prefix = [NSMutableString stringWithCapacity:indent + pLen];
+    for (NSUInteger i = 0; i < indent; ++i) [prefix appendString:@" "];
+    [prefix appendString:checked ? @"\u2611" : @"\u2610"];
+    if (pLen > 1) [prefix appendString:@" "];
+    [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:prefix attributes:[self checkboxPrefixAttributesForType:newType]]];
+
+    NSUInteger bodyStart = line.location + indent + pLen;
+    if (bodyStart < contentEnd) {
+        [_editor.textStorage enumerateAttributesInRange:NSMakeRange(bodyStart, contentEnd - bodyStart) options:0 usingBlock:^(NSDictionary<NSAttributedStringKey,id> *attrs, NSRange sub, BOOL *stop) {
+            (void)stop;
+            uint8_t st = (uint8_t)[(attrs[JNInlineStyleAttributeName] ?: @(MD_STYLE_NONE)) unsignedCharValue];
+            [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:[_editor.string substringWithRange:sub]
+                                                                                attributes:JNMarkdownAttributes(newType, st, ink)]];
+        }];
+    }
+    if (hasNL) {
+        NSMutableDictionary *nlAttrs = [JNMarkdownAttributes(newType, MD_STYLE_NONE, ink) mutableCopy];
+        nlAttrs[NSStrikethroughStyleAttributeName] = @(0);
+        [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:nlAttrs]];
+    }
+
+    [_editor breakUndoCoalescing];
+    [self replaceRange:line with:replacement];
+    _editor.selectedRange = selection;
 }
 - (void)prepareMeasure {
     if(_measureText) return;
@@ -539,12 +962,11 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
 - (void)selectColor:(NSMenuItem *)item {
     NSInteger palette = item.tag/COLOR_COUNT, color = item.tag%COLOR_COUNT;
     if(palette<0 || palette>=PALETTE_COUNT || color<0 || color>=PALETTE_SIZES[palette]) return;
-    NSRange range = _editor.selectedRange;
-    if (range.length) {
-        NSMutableAttributedString *text = [[_editor.textStorage attributedSubstringFromRange:range] mutableCopy];
-        [text addAttribute:NSForegroundColorAttributeName value:JNColor(PALETTES[palette][color]) range:NSMakeRange(0,text.length)];
-        _customInk = YES; [self replaceRange:range with:text];
-    } else { [self.app usePalette:palette]; _palette = palette; _color = color; [self applyTheme]; _dirty = _layoutDirty = YES; if (!_customInk) _formatDirty = YES; [self schedule]; }
+    [self.app usePalette:palette];
+    _palette = palette; _color = color;
+    [self applyTheme];
+    _dirty = _layoutDirty = YES;
+    [self schedule];
 }
 - (void)favorite:(NSMenuItem *)item {
     NSInteger palette = item.tag;
@@ -557,19 +979,21 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
         else [self.app.store.preferences removeObjectForKey:@"favorite_palette"];
         JNError(error); return;
     }
-    if (palette >= 0) { [self.app usePalette:palette]; if (_palette != palette) _color = 0; _palette = palette; _dirty = _layoutDirty = YES; if (!_customInk) _formatDirty = YES; [self applyTheme]; [self schedule]; }
+    if (palette >= 0) { [self.app usePalette:palette]; if (_palette != palette) _color = 0; _palette = palette; _dirty = _layoutDirty = YES; [self applyTheme]; [self schedule]; }
 }
 - (void)opacity:(NSMenuItem *)item { self.window.alphaValue = item.tag/100.0; [self geometryChanged]; }
 - (void)retry:(id)sender { (void)sender; NSError *error = nil; if (![self flush:&error]) JNError(error); }
 - (void)exportCopy:(id)sender {
-    (void)sender; NSSavePanel *panel = [NSSavePanel savePanel]; panel.nameFieldStringValue = @"Note copy.rtf";
+    (void)sender; NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.nameFieldStringValue = _record.title.length ? [_record.title stringByAppendingPathExtension:@"md"] : @"Note copy.md";
     if ([panel runModal] != NSModalResponseOK) return;
-    NSData *data = [_editor.textStorage RTFFromRange:NSMakeRange(0,_editor.string.length) documentAttributes:@{}];
-    NSError *error = nil; if (!data || !JNWrite(data,panel.URL,&error)) JNError(error);
+    NSError *error = nil;
+    NSData *data = [self.app.store serializedMarkdownFor:_record text:_editor.textStorage error:&error];
+    if (!data || !JNWrite(data,panel.URL,&error)) JNError(error);
 }
 - (NSMenu *)contextMenu {
     NSMenu *menu = [NSMenu new];
-    NSArray *names = @[@"Rename…",@"Tags…",@"Assign day…",@"Fold / expand",@"Save now",@"Export an RTF copy…"];
+    NSArray *names = @[@"Rename…",@"Tags…",@"Assign day…",@"Fold / expand",@"Save now",@"Export a Markdown copy…"];
     SEL actions[] = {@selector(rename:),@selector(tags:),@selector(chooseDate:),@selector(fold:),@selector(retry:),@selector(exportCopy:)};
     for (NSUInteger i=0;i<names.count;++i) { NSMenuItem *item = [menu addItemWithTitle:names[i] action:actions[i] keyEquivalent:@""]; item.target = self; }
     NSMenuItem *scrolling=[menu addItemWithTitle:@"Scrollable text" action:@selector(toggleScrolling:) keyEquivalent:@""];
@@ -577,6 +1001,11 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
     [menu addItem:NSMenuItem.separatorItem];
     NSArray *styles = @[@"Bold",@"Italic",@"Underline",@"Strikethrough"];
     for (NSUInteger i=0;i<styles.count;++i) { NSMenuItem *item = [menu addItemWithTitle:styles[i] action:@selector(format:) keyEquivalent:@""]; item.target = self; item.tag = (NSInteger)i+1; }
+    NSMenu *headings = [NSMenu new]; [menu addItemWithTitle:@"Heading" action:nil keyEquivalent:@""].submenu = headings;
+    NSArray *headingTitles = @[@"Heading 1", @"Heading 2", @"Heading 3", @"Body text"];
+    NSInteger headingTags[] = {1, 2, 3, 0};
+    for (NSUInteger i=0; i<4; ++i) { NSMenuItem *item = [headings addItemWithTitle:headingTitles[i] action:@selector(headingCommand:) keyEquivalent:@""]; item.target = self; item.tag = headingTags[i]; }
+    NSMenuItem *checklist = [menu addItemWithTitle:@"Checklist" action:@selector(toggleChecklistLine:) keyEquivalent:@""]; checklist.target = self;
     NSMenuItem *wheel=[menu addItemWithTitle:@"Color palette…" action:@selector(showPalette:) keyEquivalent:@""]; wheel.target=self;
     NSMenu *sizes=[NSMenu new]; [menu addItemWithTitle:@"Note size" action:nil keyEquivalent:@""].submenu=sizes;
     NSArray *sizeNames=@[@"Small",@"Medium",@"Large",@"Extra large",@"Square"];

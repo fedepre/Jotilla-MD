@@ -145,9 +145,18 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     NSArray *editKeys=@[@"z",@"Z",@"x",@"c",@"v",@"a"];
     SEL editActions[]={@selector(undo:),@selector(redo:),@selector(cut:),@selector(copy:),@selector(paste:),@selector(selectAll:)};
     for (NSUInteger i=0;i<editNames.count;++i) [edit addItemWithTitle:editNames[i] action:editActions[i] keyEquivalent:editKeys[i]];
-    NSArray *styleNames=@[@"Bold",@"Italic",@"Underline",@"Strikethrough",@"Increase size",@"Decrease size",@"Tags…",@"Assign day…",@"Rename…",@"Fold / expand"];
-    NSArray *styleKeys=@[@"b",@"i",@"u",@"X",@"+",@"-",@"t",@"d",@"",@""];
+    NSArray *styleNames=@[@"Bold",@"Italic",@"Underline",@"Strikethrough"];
+    NSArray *styleKeys=@[@"b",@"i",@"u",@"X"];
     for (NSUInteger i=0;i<styleNames.count;++i) { NSMenuItem *item=[format addItemWithTitle:styleNames[i] action:@selector(noteCommand:) keyEquivalent:styleKeys[i]]; item.target=self; item.tag=(NSInteger)i+1; }
+    [format addItem:NSMenuItem.separatorItem];
+    NSArray *blockNames=@[@"Heading 1",@"Heading 2",@"Heading 3",@"Body text",@"Checklist"];
+    NSArray *blockKeys=@[@"1",@"2",@"3",@"0",@"l"];
+    NSInteger blockTags[]={11,12,13,14,15};
+    for (NSUInteger i=0;i<blockNames.count;++i) { NSMenuItem *item=[format addItemWithTitle:blockNames[i] action:@selector(noteCommand:) keyEquivalent:blockKeys[i]]; item.target=self; item.tag=blockTags[i]; }
+    [format addItem:NSMenuItem.separatorItem];
+    NSArray *noteNames=@[@"Increase size",@"Decrease size",@"Tags…",@"Assign day…",@"Rename…",@"Fold / expand"];
+    NSArray *noteKeys=@[@"+",@"-",@"t",@"d",@"",@""];
+    for (NSUInteger i=0;i<noteNames.count;++i) { NSMenuItem *item=[format addItemWithTitle:noteNames[i] action:@selector(noteCommand:) keyEquivalent:noteKeys[i]]; item.target=self; item.tag=(NSInteger)i+5; }
     NSMenuItem *palette=[format addItemWithTitle:@"Color palette…" action:@selector(paletteCommand:) keyEquivalent:@"p"]; palette.target=self;
     NSMenuItem *save=[file addItemWithTitle:@"Save all notes" action:@selector(saveAll:) keyEquivalent:@"s"]; save.target=self;
     [edit addItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"y"].hidden=YES;
@@ -191,7 +200,9 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     else if (item.tag==7) [note tags:nil];
     else if (item.tag==8) [note chooseDate:nil];
     else if (item.tag==9) [note rename:nil];
-    else [note fold:nil];
+    else if (item.tag==10) [note fold:nil];
+    else if (item.tag>=11 && item.tag<=14) [note setHeadingLevel:item.tag==14 ? 0 : item.tag-10];
+    else if (item.tag==15) [note toggleChecklistLine:nil];
 }
 - (void)newNote:(id)sender {
     if (!self.store) return;
@@ -288,7 +299,7 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     (void)sender; NSError *error=nil;
     if (![self flush:&error]) {
         NSAlert *alert=[NSAlert new]; alert.messageText=@"Reload and discard unsaved edits?";
-        alert.informativeText=[error.localizedDescription stringByAppendingString:@"\nCancel to export an RTF copy from the note menu first."];
+        alert.informativeText=[error.localizedDescription stringByAppendingString:@"\nCancel to export a Markdown copy from the note menu first."];
         [alert addButtonWithTitle:@"Cancel"]; [alert addButtonWithTitle:@"Discard and reload"];
         if ([alert runModal]!=NSAlertSecondButtonReturn) return;
     }

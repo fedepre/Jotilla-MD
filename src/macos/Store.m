@@ -1,15 +1,19 @@
 #import "Store.h"
+#import "MarkdownBridge.h"
 #include "../date.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+static NSString *const kStateFileName = @".jotilla-state.json";
+
 NSURL *JNProfileRoot(NSURL *support) {
-    NSURL *current=[support URLByAppendingPathComponent:@"Jotilla" isDirectory:YES];
-    NSURL *previous=[support URLByAppendingPathComponent:@"Jotila" isDirectory:YES];
-    NSFileManager *files=NSFileManager.defaultManager;
+    NSURL *current = [support URLByAppendingPathComponent:@"Jotilla" isDirectory:YES];
+    NSURL *previous = [support URLByAppendingPathComponent:@"Jotila" isDirectory:YES];
+    NSFileManager *files = NSFileManager.defaultManager;
     /* Retain an established profile in place, including a disconnected archive
        reference. An explicit new profile always takes priority. */
     return ![files fileExistsAtPath:current.path] && [files fileExistsAtPath:previous.path] ? previous : current;
@@ -24,45 +28,18 @@ static BOOL fail(NSError **error, NSString *message) {
 }
 static NSString *version(NSURL *url) {
     struct stat info;
-    if (lstat(url.fileSystemRepresentation,&info)) return @"missing";
-    return [NSString stringWithFormat:@"%llu:%llu:%lld:%ld:%lld:%ld",(unsigned long long)info.st_ino,
-        (unsigned long long)info.st_size,(long long)info.st_mtimespec.tv_sec,info.st_mtimespec.tv_nsec,
-        (long long)info.st_ctimespec.tv_sec,info.st_ctimespec.tv_nsec];
+    if (lstat(url.fileSystemRepresentation, &info)) return @"missing";
+    return [NSString stringWithFormat:@"%llu:%llu:%lld:%ld:%lld:%ld",
+        (unsigned long long)info.st_ino,
+        (unsigned long long)info.st_size,
+        (long long)info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec,
+        (long long)info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec];
 }
 NSString *JNPlain(NSString *text) {
     return [[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]
             stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
 }
-/* Legacy archives may contain empty TXT files. Inspect only until the first
-   non-whitespace character; never load a note body or RTF just to list it.
-   Keep unreadable/invalid files visible so opening them can report the error. */
-static BOOL fileHasContent(NSURL *url, BOOL titled) {
-    NSInputStream *stream=[NSInputStream inputStreamWithURL:url]; [stream open];
-    unsigned char bytes[256+4]; NSUInteger pending=0; BOOL first=YES, content=NO;
-    while(YES) { @autoreleasepool {
-        NSInteger count=[stream read:bytes+pending maxLength:256];
-        if(count<0) { content=YES; break; }
-        NSUInteger length=pending+(NSUInteger)count, usable=length;
-        if(!length) break;
-        if(count>0) {
-            NSUInteger lead=length-1; while(lead && (bytes[lead]&0xc0)==0x80) --lead;
-            unsigned char c=bytes[lead];
-            NSUInteger width=c<0x80?1:c>=0xc2 && c<=0xdf?2:c>=0xe0 && c<=0xef?3:c>=0xf0 && c<=0xf4?4:1;
-            if(length-lead<width) usable=lead;
-        }
-        NSString *chunk=[[NSString alloc] initWithBytes:bytes length:usable encoding:NSUTF8StringEncoding];
-        if(!chunk) { content=YES; break; }
-        if(first && chunk.length) {
-            if([chunk hasPrefix:@"\uFEFF"]) chunk=[chunk substringFromIndex:1];
-            if(titled && [chunk hasPrefix:@"#"]) chunk=[chunk substringFromIndex:1];
-            first=NO;
-        }
-        if([chunk stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) { content=YES; break; }
-        pending=length-usable; if(pending) memmove(bytes,bytes+usable,pending);
-        if(!count) break;
-    } }
-    [stream close]; return content;
-}
+
 BOOL JNWrite(NSData *data, NSURL *url, NSError **error) {
     NSString *pattern = [url.path stringByAppendingString:@".XXXXXX"];
     char *temporary = strdup(pattern.fileSystemRepresentation);
@@ -90,34 +67,119 @@ BOOL JNWrite(NSData *data, NSURL *url, NSError **error) {
     if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:saved userInfo:@{NSFilePathErrorKey:url.path}];
     return NO;
 }
+
 NSString *JNNormalizeTags(NSString *text, NSError **error) {
-    NSMutableSet<NSString *> *names = [NSMutableSet set];
+    NSMutableArray<NSString *> *ordered = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
     NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     NSCharacterSet *invalid = [NSCharacterSet characterSetWithCharactersInString:@"\"#\r\n\t"];
+    NSLocale *posix = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
     for (NSString *part in [text componentsSeparatedByString:@";"]) {
         NSString *name = [part stringByTrimmingCharactersInSet:space];
-        if ([name hasPrefix:@"#"]) name = [name substringFromIndex:1];
-        name = [[name precomposedStringWithCanonicalMapping] lowercaseStringWithLocale:
-                [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]];
+        if ([name hasPrefix:@"#"]) {
+            name = [[name substringFromIndex:1] stringByTrimmingCharactersInSet:space];
+        }
+        name = [[name precomposedStringWithCanonicalMapping] lowercaseStringWithLocale:posix];
         if (!name.length) continue;
-        if (name.length >= 64 || [name rangeOfCharacterFromSet:invalid].location != NSNotFound ||
+        if (name.length >= 64 ||
+            [name rangeOfCharacterFromSet:invalid].location != NSNotFound ||
             [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) {
             fail(error, @"Tags must be shorter than 64 characters and cannot contain quotes, # or control characters.");
             return nil;
         }
-        [names addObject:name];
+        if (![seen containsObject:name]) {
+            [seen addObject:name];
+            [ordered addObject:name];
+        }
     }
-    if (names.count > 24) { fail(error, @"A note can have at most 24 tags."); return nil; }
-    return [[[names allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@";"];
+    if (ordered.count > 24) { fail(error, @"A note can have at most 24 tags."); return nil; }
+    return [ordered componentsJoinedByString:@";"];
+}
+
+static NSString *trimWhitespace(NSString *s) {
+    return [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
+static NSMutableDictionary<NSString *, NSString *> *uiStateFromSettings(NSDictionary<NSString *, NSString *> *settings) {
+    NSMutableDictionary<NSString *, NSString *> *filtered = [NSMutableDictionary dictionary];
+    for (NSString *key in settings) {
+        if ([key isEqual:@"palette"] || [key isEqual:@"color"] ||
+            [key isEqual:@"has_title"] || [key isEqual:@"custom_ink"]) {
+            continue;
+        }
+        NSString *val = settings[key];
+        if (val) filtered[key] = val;
+    }
+    return filtered;
+}
+
+static void populateRecordFromDoc(JNRecord *record, const MdDoc *doc, NSString *filenameHint) {
+    record.hasFrontmatter = doc->has_frontmatter ? YES : NO;
+    record.title = doc->title ? [NSString stringWithUTF8String:doc->title] : @"";
+
+    char *derived = NULL;
+    if (md_doc_derive_title(doc, doc->has_frontmatter ? NULL : filenameHint.UTF8String, &derived) == MD_OK && derived) {
+        record.displayTitle = [NSString stringWithUTF8String:derived] ?: @"";
+        free(derived);
+    } else {
+        record.displayTitle = record.title;
+    }
+
+    record.createdISO = doc->created ? [NSString stringWithUTF8String:doc->created] : nil;
+    record.updatedISO = doc->updated ? [NSString stringWithUTF8String:doc->updated] : nil;
+
+    unsigned ymd = 0;
+    if (doc->date && md_doc_date_to_ymd(doc->date, &ymd) && date_valid(ymd)) {
+        record.day = ymd;
+    } else {
+        record.day = 0;
+    }
+
+    if (doc->tag_count > 0) {
+        NSMutableArray<NSString *> *tagList = [NSMutableArray arrayWithCapacity:doc->tag_count];
+        for (size_t i = 0; i < doc->tag_count; ++i) {
+            NSString *t = [NSString stringWithUTF8String:doc->tags[i]];
+            if (t.length) [tagList addObject:t];
+        }
+        record.tags = [tagList componentsJoinedByString:@";"];
+    } else {
+        record.tags = @"";
+    }
+
+    [record.yamlExtras removeAllObjects];
+    for (size_t i = 0; i < doc->extra_count; ++i) {
+        NSString *k = [NSString stringWithUTF8String:doc->extras[i].key];
+        NSString *v = [NSString stringWithUTF8String:doc->extras[i].raw_block];
+        if (k && v) [record.yamlExtras addObject:@[k, v]];
+    }
+
+    NSInteger palette = 0, color = 0;
+    if (doc->color) {
+        NSString *cStr = [NSString stringWithUTF8String:doc->color];
+        JNParseColorName(cStr, &palette, &color);
+    }
+    record.settings[@"palette"] = @(palette).stringValue;
+    record.settings[@"color"] = @(color).stringValue;
 }
 
 @implementation JNRecord
 - (instancetype)init {
     if ((self = [super init])) {
-        _identifier = NSUUID.UUID.UUIDString.lowercaseString;
-        NSDateComponents *today=[[[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian] components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:NSDate.date];
-        _createdDay=(NSUInteger)(today.year*10000+today.month*100+today.day);
-        _title = @""; _tags = @""; _settings = [NSMutableDictionary dictionary];
+        NSDate *now = NSDate.date;
+        NSCalendar *cal = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+        cal.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"UTC"];
+        NSDateComponents *c = [cal components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay|NSCalendarUnitHour|NSCalendarUnitMinute|NSCalendarUnitSecond fromDate:now];
+        char idBuf[21];
+        md_doc_format_id((int)c.year, (int)c.month, (int)c.day, (int)c.hour, (int)c.minute, (int)c.second, (uint16_t)(arc4random() & 0xFFFFu), idBuf);
+        _identifier = [NSString stringWithUTF8String:idBuf];
+        _filename = [_identifier stringByAppendingPathExtension:@"md"];
+        _createdISO = JNFormatUTCTimestamp(now);
+        _createdDay = (NSUInteger)(c.year * 10000 + c.month * 100 + c.day);
+        _title = @"";
+        _displayTitle = @"";
+        _tags = @"";
+        _settings = [NSMutableDictionary dictionary];
+        _yamlExtras = [NSMutableArray array];
     }
     return self;
 }
@@ -125,13 +187,15 @@ NSString *JNNormalizeTags(NSString *text, NSError **error) {
 
 @implementation JNStore {
     NSMutableArray<JNRecord *> *_items;
-    NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *_sections;
-    NSData *_metadataSnapshot;
-    NSString *_metadataVersion;
+    NSMutableDictionary<NSString *, NSString *> *_stateApp;
+    NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *_stateNotes;
+    NSData *_stateSnapshot;
+    NSString *_stateVersion;
     NSMutableDictionary<NSString *, NSString *> *_versions;
-    NSDictionary<NSString *, NSDictionary *> *_savedSections;
+    NSDictionary *_savedState;
     int _lock;
 }
+
 - (instancetype)initWithDirectory:(NSURL *)directory error:(NSError **)error {
     if (!(self = [super init])) return nil;
     _lock = -1;
@@ -142,250 +206,493 @@ NSString *JNNormalizeTags(NSString *text, NSError **error) {
     NSURL *lockURL = [_directory URLByAppendingPathComponent:@".jotila.lock"];
     _lock = open(lockURL.fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
     if (_lock < 0 || flock(_lock, LOCK_EX | LOCK_NB)) {
-        fail(error, @"This archive is unavailable or already open in another Jotilla process."); return nil;
+        fail(error, @"This archive is unavailable or already open in another Jotilla process.");
+        return nil;
     }
     if (![self reload:error]) return nil;
     return self;
 }
+
 - (void)dealloc { if (_lock >= 0) close(_lock); }
 - (NSArray<JNRecord *> *)records { return [_items copy]; }
-- (NSMutableDictionary *)preferences { return _sections[@"app"]; }
+- (NSMutableDictionary<NSString *, NSString *> *)preferences { return _stateApp; }
+
+- (NSURL *)URLForRecord:(JNRecord *)record {
+    NSString *name = record.filename.length ? record.filename : [record.identifier stringByAppendingPathExtension:@"md"];
+    return [_directory URLByAppendingPathComponent:name];
+}
+
 - (NSURL *)URLFor:(JNRecord *)record extension:(NSString *)extension {
+    if ([extension.lowercaseString isEqual:@"md"]) return [self URLForRecord:record];
     return [_directory URLByAppendingPathComponent:[record.identifier stringByAppendingPathExtension:extension]];
 }
-- (BOOL)reload:(NSError **)error {
-    NSURL *url = [_directory URLByAppendingPathComponent:@"notes.ini"];
-    NSString *metadataVersion = version(url);
-    NSData *data = [NSData dataWithContentsOfURL:url options:0 error:error];
-    if (!data && [NSFileManager.defaultManager fileExistsAtPath:url.path]) return NO;
-    if (error) *error = nil;
-    if (data.length > 64 * 1024 * 1024) return fail(error, @"The metadata file is too large.");
-    NSString *text = @"";
-    if (data.length) {
-        const unsigned char *p = data.bytes;
-        BOOL utf16 = data.length >= 2 && p[0] == 255 && p[1] == 254;
-        text = [[NSString alloc] initWithData:data encoding:utf16 ? NSUTF16LittleEndianStringEncoding : NSUTF8StringEncoding];
-        /* Legacy non-Unicode Windows INI files commonly use CP1252. */
-        if (!text && !utf16) text = [[NSString alloc] initWithData:data encoding:NSWindowsCP1252StringEncoding];
-        if (!text) return fail(error, @"The metadata encoding is invalid.");
-        if ([text hasPrefix:@"\uFEFF"]) text = [text substringFromIndex:1];
+
+- (void)rememberState {
+    NSMutableDictionary *notesCopy = [NSMutableDictionary dictionaryWithCapacity:_stateNotes.count];
+    for (NSString *key in _stateNotes) {
+        if (_stateNotes[key].count) notesCopy[key] = [_stateNotes[key] copy];
     }
-    NSMutableDictionary *sections = [NSMutableDictionary dictionaryWithObject:[NSMutableDictionary dictionary] forKey:@"app"];
-    __block NSMutableDictionary *section = nil;
-    NSCharacterSet *space = NSCharacterSet.whitespaceCharacterSet;
-    [JNPlain(text) enumerateLinesUsingBlock:^(NSString *line, BOOL *stop) {
-        (void)stop;
-        line = [line stringByTrimmingCharactersInSet:space];
-        if ([line hasPrefix:@"["]) {
-            NSRange end = [line rangeOfString:@"]"];
-            section = nil;
-            if (end.location != NSNotFound && end.location > 1) {
-                NSString *name = [[line substringWithRange:NSMakeRange(1, end.location - 1)] lowercaseString];
-                section = sections[name];
-                if (!section) sections[name] = section = [NSMutableDictionary dictionary];
-            }
-        } else if (section && ![line hasPrefix:@";"]) {
-            NSRange equal = [line rangeOfString:@"="];
-            if (equal.location != NSNotFound) {
-                NSString *key = [[[line substringToIndex:equal.location] stringByTrimmingCharactersInSet:space] lowercaseString];
-                section[key] = [[line substringFromIndex:NSMaxRange(equal)] stringByTrimmingCharactersInSet:space];
+    _savedState = @{
+        @"app": [_stateApp copy] ?: @{},
+        @"notes": notesCopy
+    };
+}
+
+- (BOOL)reload:(NSError **)error {
+    NSURL *stateURL = [_directory URLByAppendingPathComponent:kStateFileName];
+    NSString *stateVersion = version(stateURL);
+    NSData *stateData = [NSData dataWithContentsOfURL:stateURL options:0 error:error];
+    if (!stateData && [NSFileManager.defaultManager fileExistsAtPath:stateURL.path]) return NO;
+    if (error) *error = nil;
+    if (stateData.length > 64 * 1024 * 1024) return fail(error, @"The state metadata file is too large.");
+
+    NSMutableDictionary<NSString *, NSString *> *stateApp = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *stateNotes = [NSMutableDictionary dictionary];
+    if (stateData.length) {
+        id parsed = [NSJSONSerialization JSONObjectWithData:stateData options:0 error:error];
+        if (!parsed || ![parsed isKindOfClass:NSDictionary.class]) {
+            if (error && !*error) *error = failure(@"The state metadata file is invalid.");
+            return NO;
+        }
+        NSDictionary *root = parsed;
+        if ([root[@"app"] isKindOfClass:NSDictionary.class]) {
+            NSDictionary *appDict = root[@"app"];
+            for (id k in appDict) {
+                id v = appDict[k];
+                if ([k isKindOfClass:NSString.class]) {
+                    stateApp[k] = [v isKindOfClass:NSString.class] ? v : [v description];
+                }
             }
         }
-    }];
+        if ([root[@"notes"] isKindOfClass:NSDictionary.class]) {
+            NSDictionary *notesDict = root[@"notes"];
+            for (id nid in notesDict) {
+                id entry = notesDict[nid];
+                if ([nid isKindOfClass:NSString.class] && [entry isKindOfClass:NSDictionary.class]) {
+                    NSMutableDictionary<NSString *, NSString *> *clean = [NSMutableDictionary dictionary];
+                    for (id k in (NSDictionary *)entry) {
+                        id v = entry[k];
+                        if ([k isKindOfClass:NSString.class] &&
+                            ![k isEqual:@"palette"] && ![k isEqual:@"color"]) {
+                            clean[k] = [v isKindOfClass:NSString.class] ? v : [v description];
+                        }
+                    }
+                    if (clean.count) stateNotes[nid] = clean;
+                }
+            }
+        }
+    }
+
     NSArray<NSURL *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:_directory
-        includingPropertiesForKeys:@[NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey, NSURLCreationDateKey, NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:error];
+        includingPropertiesForKeys:@[NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey, NSURLCreationDateKey, NSURLFileSizeKey]
+        options:NSDirectoryEnumerationSkipsHiddenFiles error:error];
     if (!files) return NO;
-    NSMutableArray *items = [NSMutableArray array];
+
+    NSMutableArray<JNRecord *> *items = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenIDs = [NSMutableSet set];
+    NSMutableDictionary<NSString *, NSString *> *versions = [NSMutableDictionary dictionary];
+
     for (NSURL *file in files) {
-        if (![file.pathExtension.lowercaseString isEqual:@"txt"]) continue;
-        NSNumber *regular, *symlink;
+        if (![file.pathExtension.lowercaseString isEqual:@"md"]) continue;
+        NSNumber *regular = nil, *symlink = nil;
         if (![file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:error] ||
             ![file getResourceValue:&symlink forKey:NSURLIsSymbolicLinkKey error:error]) return NO;
         if (!regular.boolValue || symlink.boolValue) continue;
-        NSString *identifier = file.lastPathComponent.stringByDeletingPathExtension;
-        if ([identifier rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"[]\r\n"]].location != NSNotFound) continue;
-        NSNumber *size=nil; [file getResourceValue:&size forKey:NSURLFileSizeKey error:NULL];
-        if(size && !size.unsignedLongLongValue) continue;
-        if(size.unsignedLongLongValue<=64*1024*1024 && !fileHasContent(file,[sections[identifier.lowercaseString][@"has_title"] boolValue])) continue;
-        JNRecord *record = [JNRecord new]; record.identifier = identifier; record.persisted=YES;
-        record.settings = sections[identifier.lowercaseString] ?: [NSMutableDictionary dictionary];
-        sections[identifier.lowercaseString] = record.settings;
-        unsigned idDay=identifier.length>=8 ? (unsigned)[[identifier substringToIndex:8] integerValue] : 0;
-        if(date_valid(idDay)) record.createdDay=idDay;
-        else { NSDate *created; if([file getResourceValue:&created forKey:NSURLCreationDateKey error:NULL] && created) {
-            NSDateComponents *c=[[[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian] components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:created]; record.createdDay=(NSUInteger)(c.year*10000+c.month*100+c.day);
-        } }
-        record.tags = record.settings[@"tags"] ?: @"";
-        unsigned day = (unsigned)[record.settings[@"calendar_date"] integerValue];
-        record.day = date_valid(day) ? day : 0;
+
+        NSString *filename = file.lastPathComponent;
+        NSString *stem = filename.stringByDeletingPathExtension;
+        NSNumber *size = nil;
+        [file getResourceValue:&size forKey:NSURLFileSizeKey error:NULL];
+        if (size && size.unsignedLongLongValue == 0) continue;
+
+        NSString *fileVer = version(file);
+        if (size.unsignedLongLongValue > 64 * 1024 * 1024) {
+            JNRecord *rec = [JNRecord new];
+            rec.identifier = stem;
+            rec.filename = filename;
+            rec.displayTitle = stem;
+            rec.persisted = YES;
+            versions[rec.identifier] = fileVer;
+            [items addObject:rec];
+            continue;
+        }
+
+        NSData *data = [NSData dataWithContentsOfURL:file];
+        if (!data || ![[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]) {
+            JNRecord *rec = [JNRecord new];
+            rec.identifier = stem;
+            rec.filename = filename;
+            rec.displayTitle = stem;
+            rec.persisted = YES;
+            versions[rec.identifier] = fileVer;
+            [items addObject:rec];
+            continue;
+        }
+
+        MdDoc doc;
+        if (md_doc_parse(data.bytes, data.length, &doc) != MD_OK) {
+            md_doc_free(&doc);
+            continue;
+        }
+
+        NSString *rawTitle = doc.title ? [NSString stringWithUTF8String:doc.title] : @"";
+        NSString *rawBody = [[NSString alloc] initWithBytes:md_doc_body(&doc) length:doc.body_len encoding:NSUTF8StringEncoding] ?: @"";
+        if (!trimWhitespace(rawTitle).length && !trimWhitespace(rawBody).length) {
+            md_doc_free(&doc);
+            continue;
+        }
+
+        NSString *candidateID = (doc.id && doc.id[0]) ? [NSString stringWithUTF8String:doc.id] : stem;
+        if (!candidateID.length || [seenIDs containsObject:candidateID]) {
+            candidateID = stem;
+            NSUInteger suffix = 2;
+            while ([seenIDs containsObject:candidateID]) {
+                candidateID = [NSString stringWithFormat:@"%@~%lu", stem, (unsigned long)suffix++];
+            }
+        }
+        [seenIDs addObject:candidateID];
+
+        JNRecord *record = [JNRecord new];
+        record.identifier = candidateID;
+        record.filename = filename;
+        record.persisted = YES;
+        record.settings = stateNotes[candidateID] ? [stateNotes[candidateID] mutableCopy] : [NSMutableDictionary dictionary];
+        populateRecordFromDoc(record, &doc, filename);
+
+        unsigned createdYMD = 0;
+        if (doc.created && strlen(doc.created) >= 10) {
+            char datePrefix[11];
+            memcpy(datePrefix, doc.created, 10);
+            datePrefix[10] = '\0';
+            md_doc_date_to_ymd(datePrefix, &createdYMD);
+        }
+        if (date_valid(createdYMD)) {
+            record.createdDay = createdYMD;
+        } else {
+            unsigned idDay = candidateID.length >= 8 ? (unsigned)[[candidateID substringToIndex:8] integerValue] : 0;
+            if (date_valid(idDay)) {
+                record.createdDay = idDay;
+            } else {
+                NSDate *created = nil;
+                if ([file getResourceValue:&created forKey:NSURLCreationDateKey error:NULL] && created) {
+                    NSDateComponents *c = [[[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian]
+                        components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:created];
+                    record.createdDay = (NSUInteger)(c.year * 10000 + c.month * 100 + c.day);
+                }
+            }
+        }
+
+        md_doc_free(&doc);
+        versions[record.identifier] = fileVer;
         [items addObject:record];
     }
-    [items sortUsingComparator:^NSComparisonResult(JNRecord *a, JNRecord *b) { return a.createdDay==b.createdDay ? [b.identifier compare:a.identifier] : a.createdDay>b.createdDay ? NSOrderedAscending : NSOrderedDescending; }];
-    if (![metadataVersion isEqual:version(url)]) return fail(error, @"Metadata changed while it was being read. Try reloading again.");
-    _sections = sections; _items = items; _metadataSnapshot = data; _metadataVersion = metadataVersion;
-    [self rememberSections];
-    _versions = [NSMutableDictionary dictionary];
+
+    [items sortUsingComparator:^NSComparisonResult(JNRecord *a, JNRecord *b) {
+        return a.createdDay == b.createdDay
+            ? [b.identifier compare:a.identifier]
+            : (a.createdDay > b.createdDay ? NSOrderedAscending : NSOrderedDescending);
+    }];
+
+    if (![stateVersion isEqual:version(stateURL)]) {
+        return fail(error, @"Metadata changed while it was being read. Try reloading again.");
+    }
+
+    _stateApp = stateApp;
+    _stateNotes = stateNotes;
+    _items = items;
+    _stateSnapshot = stateData;
+    _stateVersion = stateVersion;
+    [self rememberState];
+    _versions = versions;
     return YES;
 }
+
 - (JNRecord *)newRecord {
     return [JNRecord new];
 }
-- (NSAttributedString *)read:(JNRecord *)record error:(NSError **)error {
-    NSURL *url = [self URLFor:record extension:@"txt"];
-    NSString *textVersion = version(url);
-    NSNumber *size;
+
+- (nullable NSAttributedString *)read:(JNRecord *)record error:(NSError **)error {
+    NSURL *url = [self URLForRecord:record];
+    NSString *fileVersion = version(url);
+    NSNumber *size = nil;
     if (![url getResourceValue:&size forKey:NSURLFileSizeKey error:error]) return nil;
-    if (size.unsignedLongLongValue > 64 * 1024 * 1024) { fail(error, @"The note is too large."); return nil; }
-    NSString *text = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:error];
-    if (!text) return nil;
-    text = JNPlain(text);
-    if (![textVersion isEqual:version(url)]) { fail(error, @"The note changed while it was being read. Try reopening it."); return nil; }
-    _versions[record.identifier] = textVersion;
-    if ([text hasPrefix:@"\uFEFF"]) text = [text substringFromIndex:1];
-    record.title = @"";
-    if ([record.settings[@"has_title"] boolValue] && [text hasPrefix:@"#"]) {
-        NSRange newline = [text rangeOfString:@"\n"];
-        NSUInteger end = newline.location == NSNotFound ? text.length : newline.location;
-        if (end > 1) { record.title = [text substringWithRange:NSMakeRange(1, end - 1)]; text = newline.location == NSNotFound ? @"" : [text substringFromIndex:end + 1]; }
+    if (size.unsignedLongLongValue > 64 * 1024 * 1024) {
+        fail(error, @"The note is too large.");
+        return nil;
     }
-    NSURL *richURL = [self URLFor:record extension:@"rtf"];
-    NSNumber *richSize;
-    if ([richURL getResourceValue:&richSize forKey:NSURLFileSizeKey error:NULL] && richSize.unsignedLongLongValue <= 256 * 1024 * 1024) {
-        NSData *richData = [NSData dataWithContentsOfURL:richURL];
-        NSAttributedString *rich = richData ? [[NSAttributedString alloc] initWithRTF:richData documentAttributes:NULL] : nil;
-        if (rich && [JNPlain(rich.string) isEqual:text]) {
-            NSMutableAttributedString *normalized = [rich mutableCopy];
-            /* Normalize in reverse so attribute ranges remain valid. */
-            for (NSInteger i = (NSInteger)normalized.length - 1; i >= 0; --i)
-                if ([normalized.string characterAtIndex:(NSUInteger)i] == '\r') {
-                    BOOL pair = (NSUInteger)i + 1 < normalized.length && [normalized.string characterAtIndex:(NSUInteger)i + 1] == '\n';
-                    [normalized replaceCharactersInRange:NSMakeRange((NSUInteger)i, 1) withString:pair ? @"" : @"\n"];
-                }
-            return normalized;
+    NSData *data = [NSData dataWithContentsOfURL:url options:0 error:error];
+    if (!data) return nil;
+    NSString *utf8Check = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!utf8Check) {
+        if (error) {
+            *error = [NSError errorWithDomain:NSCocoaErrorDomain
+                                         code:NSFileReadInapplicableStringEncodingError
+                                     userInfo:@{NSFilePathErrorKey: url.path}];
+        }
+        return nil;
+    }
+    if (![fileVersion isEqual:version(url)]) {
+        fail(error, @"The note changed while it was being read. Try reopening it.");
+        return nil;
+    }
+    _versions[record.identifier] = fileVersion;
+
+    MdDoc doc;
+    if (md_doc_parse(data.bytes, data.length, &doc) != MD_OK) {
+        md_doc_free(&doc);
+        fail(error, @"The note could not be parsed.");
+        return nil;
+    }
+    populateRecordFromDoc(record, &doc, record.filename);
+    NSAttributedString *attributed = JNMarkdownToAttributedString(md_doc_body(&doc), doc.body_len, NSColor.blackColor);
+    md_doc_free(&doc);
+    return attributed;
+}
+
+- (BOOL)saveMetadata:(NSError **)error {
+    NSURL *url = [_directory URLByAppendingPathComponent:kStateFileName];
+    if (![version(url) isEqual:_stateVersion]) {
+        return fail(error, @"Archive metadata changed outside Jotilla. Reload the archive before editing further.");
+    }
+    NSMutableDictionary *cleanNotes = [NSMutableDictionary dictionary];
+    for (NSString *nid in _stateNotes) {
+        NSDictionary *entry = _stateNotes[nid];
+        if (entry.count) cleanNotes[nid] = entry;
+    }
+    NSDictionary *payload = @{
+        @"app": _stateApp ?: @{},
+        @"notes": cleanNotes
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingSortedKeys error:error];
+    if (!data) return NO;
+    if ([data isEqual:_stateSnapshot]) {
+        [self rememberState];
+        return YES;
+    }
+    if (!JNWrite(data, url, error)) return NO;
+    _stateSnapshot = data;
+    _stateVersion = version(url);
+    [self rememberState];
+    return YES;
+}
+
+- (nullable NSData *)serializedMarkdownFor:(JNRecord *)record text:(NSAttributedString *)text error:(NSError **)error {
+    NSString *bodyMarkdown = JNAttributedStringToMarkdown(text);
+    MdDoc doc;
+    md_doc_init(&doc);
+
+    if (record.identifier.length) md_doc_set_id(&doc, record.identifier.UTF8String);
+    if (record.title.length) md_doc_set_title(&doc, record.title.UTF8String);
+
+    NSString *nowISO = JNFormatUTCTimestamp(NSDate.date);
+    NSString *created = record.createdISO.length ? record.createdISO : nowISO;
+    NSString *updated = record.updatedISO.length ? record.updatedISO : nowISO;
+    md_doc_set_created(&doc, created.UTF8String);
+    md_doc_set_updated(&doc, updated.UTF8String);
+
+    if (record.day && date_valid((unsigned)record.day)) {
+        char dateBuf[11];
+        if (md_doc_ymd_to_date((unsigned)record.day, dateBuf)) {
+            md_doc_set_date(&doc, dateBuf);
         }
     }
-    return [[NSAttributedString alloc] initWithString:text attributes:@{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:14 weight:NSFontWeightBold]}];
-}
-- (BOOL)saveMetadata:(NSError **)error {
-    NSURL *url = [_directory URLByAppendingPathComponent:@"notes.ini"];
-    if (![version(url) isEqual:_metadataVersion])
-        return fail(error, @"Archive metadata changed outside Jotilla. Reload the archive before editing further.");
-    NSMutableString *ini = [NSMutableString stringWithString:@"\uFEFF"];
-    for (NSString *name in [[_sections allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
-        NSDictionary *section = _sections[name];
-        if (!section.count) continue;
-        [ini appendFormat:@"[%@]\r\n", name];
-        for (NSString *key in [[section allKeys] sortedArrayUsingSelector:@selector(compare:)])
-            [ini appendFormat:@"%@=%@\r\n", key, section[key]];
-        [ini appendString:@"\r\n"];
+
+    if (record.tags.length) {
+        for (NSString *tag in [record.tags componentsSeparatedByString:@";"]) {
+            if (tag.length) md_doc_add_tag(&doc, tag.UTF8String);
+        }
     }
-    NSData *data = [ini dataUsingEncoding:NSUTF16LittleEndianStringEncoding];
-    if ([data isEqual:_metadataSnapshot]) { [self rememberSections]; return YES; }
-    if (!JNWrite(data, url, error)) return NO;
-    _metadataSnapshot = data; _metadataVersion = version(url); [self rememberSections]; return YES;
+
+    NSInteger palette = [record.settings[@"palette"] integerValue];
+    NSInteger color = [record.settings[@"color"] integerValue];
+    NSString *colorName = JNColorNameForPalette(palette, color);
+    md_doc_set_color(&doc, colorName.UTF8String);
+
+    for (NSArray<NSString *> *pair in record.yamlExtras) {
+        if (pair.count == 2) {
+            md_doc_set_extra(&doc, pair[0].UTF8String, pair[1].UTF8String);
+        }
+    }
+
+    NSData *bodyUTF8 = [bodyMarkdown dataUsingEncoding:NSUTF8StringEncoding];
+    if (!bodyUTF8) {
+        md_doc_free(&doc);
+        fail(error, @"The text could not be encoded.");
+        return nil;
+    }
+    if (md_doc_set_body(&doc, bodyUTF8.bytes, bodyUTF8.length) != MD_OK) {
+        md_doc_free(&doc);
+        fail(error, @"Not enough memory to prepare the note.");
+        return nil;
+    }
+
+    char *outBuf = NULL;
+    size_t outLen = 0;
+    MdResult res = md_doc_serialize(&doc, &outBuf, &outLen);
+    md_doc_free(&doc);
+    if (res != MD_OK || !outBuf) {
+        free(outBuf);
+        fail(error, @"The note could not be serialized.");
+        return nil;
+    }
+    NSData *result = [NSData dataWithBytesNoCopy:outBuf length:outLen freeWhenDone:YES];
+    return result;
 }
-- (void)rememberSections {
-    NSMutableDictionary *snapshot=[NSMutableDictionary dictionaryWithCapacity:_sections.count];
-    for(NSString *key in _sections) snapshot[key]=[_sections[key] copy];
-    _savedSections=snapshot;
-}
+
 - (BOOL)save:(JNRecord *)record text:(NSAttributedString *)text error:(NSError **)error {
-    return [self save:record text:text writeText:YES writeRich:YES error:error];
-}
-- (BOOL)save:(JNRecord *)record text:(NSAttributedString *)text writeText:(BOOL)writeText writeRich:(BOOL)writeRich error:(NSError **)error {
-    NSURL *url = [self URLFor:record extension:@"txt"];
+    NSURL *url = [self URLForRecord:record];
     NSString *expected = _versions[record.identifier] ?: @"missing";
-    if (![version(url) isEqual:expected]) return fail(error, @"This note changed outside Jotilla. Export your edit as a copy, then reload the archive.");
-    if (![version([_directory URLByAppendingPathComponent:@"notes.ini"]) isEqual:_metadataVersion])
+    if (![version(url) isEqual:expected]) {
+        return fail(error, @"This note changed outside Jotilla. Export your edit as a copy, then reload the archive.");
+    }
+    if (![version([_directory URLByAppendingPathComponent:kStateFileName]) isEqual:_stateVersion]) {
         return fail(error, @"Archive metadata changed outside Jotilla. Export your edit as a copy, then reload the archive.");
-    NSString *body = JNPlain(text.string);
-    if (![record.title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length && ![body stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) {
+    }
+
+    NSString *bodyMarkdown = JNAttributedStringToMarkdown(text);
+    if (!trimWhitespace(record.title).length && !trimWhitespace(bodyMarkdown).length) {
         if ([expected isEqual:@"missing"]) return YES;
         if (![self remove:record error:error]) return NO;
-        record.day=0; [record.settings removeObjectForKey:@"calendar_date"]; return YES;
+        record.day = 0;
+        return YES;
     }
-    BOOL fresh = [expected isEqual:@"missing"];
-    writeText = writeText || fresh; writeRich = writeRich || fresh;
-    NSData *utf8 = nil, *rich = nil;
-    if (writeText) {
-        NSString *plain = record.title.length ? [NSString stringWithFormat:@"#%@\n%@", record.title, body] : body;
-        utf8 = [[plain stringByReplacingOccurrencesOfString:@"\n" withString:@"\r\n"] dataUsingEncoding:NSUTF8StringEncoding];
-        if (!utf8) return fail(error, @"The text could not be encoded.");
+
+    NSString *nowISO = JNFormatUTCTimestamp(NSDate.date);
+    if (!record.createdISO.length) record.createdISO = nowISO;
+    record.updatedISO = nowISO;
+
+    NSData *mdData = [self serializedMarkdownFor:record text:text error:error];
+    if (!mdData) return NO;
+    if (!JNWrite(mdData, url, error)) return NO;
+
+    _versions[record.identifier] = version(url);
+    record.persisted = YES;
+    record.hasFrontmatter = YES;
+    ++record.revision;
+
+    MdDoc titleDoc;
+    md_doc_init(&titleDoc);
+    if (record.title.length) md_doc_set_title(&titleDoc, record.title.UTF8String);
+    NSData *bodyUTF8 = [bodyMarkdown dataUsingEncoding:NSUTF8StringEncoding];
+    if (bodyUTF8.length) md_doc_set_body(&titleDoc, bodyUTF8.bytes, bodyUTF8.length);
+    char *derived = NULL;
+    if (md_doc_derive_title(&titleDoc, NULL, &derived) == MD_OK && derived) {
+        record.displayTitle = [NSString stringWithUTF8String:derived] ?: @"";
+        free(derived);
+    } else {
+        record.displayTitle = record.title;
     }
-    if (writeRich) {
-        rich = [text RTFFromRange:NSMakeRange(0, text.length) documentAttributes:@{}];
-        if (!rich) return fail(error, @"The formatting could not be encoded.");
-    }
-    /* RTF precedes TXT. On any interrupted pair, read verifies that RTF agrees
-       with authoritative TXT before applying formatting. */
-    if ((writeRich && !JNWrite(rich, [self URLFor:record extension:@"rtf"], error)) ||
-        (writeText && !JNWrite(utf8, url, error))) return NO;
-    _versions[record.identifier] = version(url); record.persisted=YES; if(writeText) ++record.revision;
+    md_doc_free(&titleDoc);
+
     if (![_items containsObject:record]) [_items addObject:record];
-    _sections[record.identifier.lowercaseString] = record.settings;
-    record.settings[@"has_title"] = record.title.length ? @"1" : @"0";
-    record.settings[@"tags"] = record.tags;
-    record.settings[@"calendar_date"] = [NSString stringWithFormat:@"%08lu", (unsigned long)record.day];
-    if([record.settings isEqual:_savedSections[record.identifier.lowercaseString]] && [self.preferences isEqual:_savedSections[@"app"]]) return YES;
+
+    NSMutableDictionary<NSString *, NSString *> *uiState = uiStateFromSettings(record.settings);
+    if (uiState.count) {
+        _stateNotes[record.identifier] = uiState;
+    } else {
+        [_stateNotes removeObjectForKey:record.identifier];
+    }
+
+    NSDictionary *savedNote = _savedState[@"notes"][record.identifier] ?: @{};
+    NSDictionary *savedApp = _savedState[@"app"] ?: @{};
+    if ([uiState isEqual:savedNote] && [_stateApp isEqual:savedApp]) {
+        return YES;
+    }
     return [self saveMetadata:error];
 }
+
 - (BOOL)remove:(JNRecord *)record error:(NSError **)error {
-    if (![version([_directory URLByAppendingPathComponent:@"notes.ini"]) isEqual:_metadataVersion])
-        return fail(error,@"Archive metadata changed outside Jotilla. Reload before removing notes.");
-    NSMutableArray<NSURL *> *originals=[NSMutableArray array], *trashed=[NSMutableArray array];
-    for (NSString *ext in @[@"txt", @"rtf"]) {
-        NSURL *url = [self URLFor:record extension:ext];
-        if ([NSFileManager.defaultManager fileExistsAtPath:url.path]) {
-            NSURL *trash=nil;
-            if (![NSFileManager.defaultManager trashItemAtURL:url resultingItemURL:&trash error:error]) {
-                for(NSUInteger i=0;i<originals.count;++i) [NSFileManager.defaultManager moveItemAtURL:trashed[i] toURL:originals[i] error:NULL]; return NO;
-            }
-            [originals addObject:url]; [trashed addObject:trash];
+    if (![version([_directory URLByAppendingPathComponent:kStateFileName]) isEqual:_stateVersion]) {
+        return fail(error, @"Archive metadata changed outside Jotilla. Reload before removing notes.");
+    }
+    NSURL *url = [self URLForRecord:record];
+    NSURL *trash = nil;
+    BOOL trashedFile = NO;
+    if ([NSFileManager.defaultManager fileExistsAtPath:url.path]) {
+        if (![NSFileManager.defaultManager trashItemAtURL:url resultingItemURL:&trash error:error]) {
+            return NO;
         }
+        trashedFile = YES;
     }
-    NSUInteger index=[_items indexOfObject:record]; NSMutableDictionary *section=_sections[record.identifier.lowercaseString];
-    [_items removeObject:record]; [_sections removeObjectForKey:record.identifier.lowercaseString];
+    NSUInteger index = [_items indexOfObject:record];
+    NSMutableDictionary *savedNoteState = _stateNotes[record.identifier];
+    [_items removeObject:record];
+    [_stateNotes removeObjectForKey:record.identifier];
     if (![self saveMetadata:error]) {
-        if(index!=NSNotFound) [_items insertObject:record atIndex:index]; if(section) _sections[record.identifier.lowercaseString]=section;
-        for(NSUInteger i=0;i<originals.count;++i) [NSFileManager.defaultManager moveItemAtURL:trashed[i] toURL:originals[i] error:NULL]; return NO;
+        if (index != NSNotFound) [_items insertObject:record atIndex:index];
+        if (savedNoteState) _stateNotes[record.identifier] = savedNoteState;
+        if (trashedFile && trash) [NSFileManager.defaultManager moveItemAtURL:trash toURL:url error:NULL];
+        return NO;
     }
-    [_versions removeObjectForKey:record.identifier]; record.persisted=NO; return YES;
+    [_versions removeObjectForKey:record.identifier];
+    record.persisted = NO;
+    return YES;
 }
 
 /* Copy into an exclusively locked empty archive. The caller changes its
    preference only after this returns, then removes verified original files. */
 - (JNStore *)copyToDirectory:(NSURL *)directory error:(NSError **)error {
-    directory=directory.URLByStandardizingPath.URLByResolvingSymlinksInPath;
-    NSString *sourcePrefix=[_directory.path stringByAppendingString:@"/"], *targetPrefix=[directory.path stringByAppendingString:@"/"];
-    if([sourcePrefix hasPrefix:targetPrefix] || [targetPrefix hasPrefix:sourcePrefix]) { fail(error,@"Choose a separate folder, outside the current archive and its parent folders."); return nil; }
-    JNStore *next=[[JNStore alloc] initWithDirectory:directory error:error]; if(!next) return nil;
-    NSFileManager *fm=NSFileManager.defaultManager;
-    NSArray *existing=[fm contentsOfDirectoryAtURL:directory includingPropertiesForKeys:nil options:0 error:error]; if(!existing) return nil;
-    for(NSURL *file in existing) if(![@[@".jotila.lock",@".DS_Store"] containsObject:file.lastPathComponent]) { fail(error,@"To move the archive, choose an empty folder."); return nil; }
-    NSArray *files=[fm contentsOfDirectoryAtURL:_directory includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLIsSymbolicLinkKey] options:0 error:error]; if(!files) return nil;
-    NSMutableArray *copied=[NSMutableArray array]; BOOL ok=YES;
-    for(NSURL *file in files) {
-        if([@[@".jotila.lock",@".DS_Store"] containsObject:file.lastPathComponent]) continue;
-        NSNumber *regular,*link;
-        if(![file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:error] || ![file getResourceValue:&link forKey:NSURLIsSymbolicLinkKey error:error]) { ok=NO; break; }
-        if(!regular.boolValue || link.boolValue) { fail(error,@"The archive contains a folder or symbolic link. Move it separately before transferring the archive."); ok=NO; break; }
-        NSURL *target=[directory URLByAppendingPathComponent:file.lastPathComponent];
-        if(![fm copyItemAtURL:file toURL:target error:error]) { ok=NO; break; } [copied addObject:target];
-        int fd=open(target.fileSystemRepresentation,O_RDONLY); int status=fd<0?-1:fsync(fd); if(fd>=0) close(fd);
-        if(status || ![fm contentsEqualAtPath:file.path andPath:target.path]) { fail(error,@"An archive copy could not be verified. The original archive is unchanged."); ok=NO; break; }
+    directory = directory.URLByStandardizingPath.URLByResolvingSymlinksInPath;
+    NSString *sourcePrefix = [_directory.path stringByAppendingString:@"/"];
+    NSString *targetPrefix = [directory.path stringByAppendingString:@"/"];
+    if ([sourcePrefix hasPrefix:targetPrefix] || [targetPrefix hasPrefix:sourcePrefix]) {
+        fail(error, @"Choose a separate folder, outside the current archive and its parent folders.");
+        return nil;
     }
-    if(ok) ok=[next reload:error];
-    if(!ok) { for(NSURL *target in copied) [fm removeItemAtURL:target error:NULL]; return nil; }
+    JNStore *next = [[JNStore alloc] initWithDirectory:directory error:error];
+    if (!next) return nil;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray *existing = [fm contentsOfDirectoryAtURL:directory includingPropertiesForKeys:nil options:0 error:error];
+    if (!existing) return nil;
+    for (NSURL *file in existing) {
+        if (![@[@".jotila.lock", @".DS_Store"] containsObject:file.lastPathComponent]) {
+            fail(error, @"To move the archive, choose an empty folder.");
+            return nil;
+        }
+    }
+    NSArray *files = [fm contentsOfDirectoryAtURL:_directory includingPropertiesForKeys:@[NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey] options:0 error:error];
+    if (!files) return nil;
+    NSMutableArray *copied = [NSMutableArray array];
+    BOOL ok = YES;
+    for (NSURL *file in files) {
+        if ([@[@".jotila.lock", @".DS_Store"] containsObject:file.lastPathComponent]) continue;
+        NSNumber *regular = nil, *link = nil;
+        if (![file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:error] ||
+            ![file getResourceValue:&link forKey:NSURLIsSymbolicLinkKey error:error]) { ok = NO; break; }
+        if (!regular.boolValue || link.boolValue) {
+            fail(error, @"The archive contains a folder or symbolic link. Move it separately before transferring the archive.");
+            ok = NO; break;
+        }
+        NSURL *target = [directory URLByAppendingPathComponent:file.lastPathComponent];
+        if (![fm copyItemAtURL:file toURL:target error:error]) { ok = NO; break; }
+        [copied addObject:target];
+        int fd = open(target.fileSystemRepresentation, O_RDONLY);
+        int status = fd < 0 ? -1 : fsync(fd);
+        if (fd >= 0) close(fd);
+        if (status || ![fm contentsEqualAtPath:file.path andPath:target.path]) {
+            fail(error, @"An archive copy could not be verified. The original archive is unchanged.");
+            ok = NO; break;
+        }
+    }
+    if (ok) ok = [next reload:error];
+    if (!ok) {
+        for (NSURL *target in copied) [fm removeItemAtURL:target error:NULL];
+        return nil;
+    }
     return next;
 }
+
 - (BOOL)removeTransferredFiles:(JNStore *)destination error:(NSError **)error {
-    NSFileManager *fm=NSFileManager.defaultManager;
-    NSArray *files=[fm contentsOfDirectoryAtURL:_directory includingPropertiesForKeys:nil options:0 error:error]; if(!files) return NO;
-    for(NSURL *file in files) {
-        if([@[@".jotila.lock",@".DS_Store"] containsObject:file.lastPathComponent]) continue;
-        NSURL *copy=[destination.directory URLByAppendingPathComponent:file.lastPathComponent];
-        if(![fm contentsEqualAtPath:file.path andPath:copy.path]) return fail(error,@"The new archive is active. A changed original has been kept in the previous folder.");
-        if(![fm removeItemAtURL:file error:error]) return NO;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray *files = [fm contentsOfDirectoryAtURL:_directory includingPropertiesForKeys:nil options:0 error:error];
+    if (!files) return NO;
+    for (NSURL *file in files) {
+        if ([@[@".jotila.lock", @".DS_Store"] containsObject:file.lastPathComponent]) continue;
+        NSURL *copy = [destination.directory URLByAppendingPathComponent:file.lastPathComponent];
+        if (![fm contentsEqualAtPath:file.path andPath:copy.path]) {
+            return fail(error, @"The new archive is active. A changed original has been kept in the previous folder.");
+        }
+        if (![fm removeItemAtURL:file error:error]) return NO;
     }
     return YES;
 }

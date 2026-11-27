@@ -379,6 +379,16 @@ const char *md_doc_get_extra(const MdDoc *doc, const char *key) {
 }
 
 static MdResult add_or_replace_extra(MdDoc *doc, const char *key, size_t key_len,
+                                     const char *raw_block, size_t raw_len);
+
+MdResult md_doc_set_extra(MdDoc *doc, const char *key, const char *raw_block) {
+    if (!doc || !key || key[0] == '\0' || !raw_block) {
+        return MD_ERR_INVALID;
+    }
+    return add_or_replace_extra(doc, key, strlen(key), raw_block, strlen(raw_block));
+}
+
+static MdResult add_or_replace_extra(MdDoc *doc, const char *key, size_t key_len,
                                      const char *raw_block, size_t raw_len) {
     for (size_t i = 0; i < doc->extra_count; ++i) {
         if (strlen(doc->extras[i].key) == key_len &&
