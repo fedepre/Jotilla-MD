@@ -575,6 +575,9 @@ static void shortcutsHintUIChecks(void) {
     check(hint.window.parentWindow==note.window,"shortcuts hint attaches as child window");
     NSScreen *screen=note.window.screen ?: NSScreen.mainScreen;
     check(NSContainsRect(screen.visibleFrame,hint.window.frame),"shortcuts hint stays inside visible screen frame");
+    if(NSMaxY(note.window.frame)+hint.window.frame.size.height+4<=NSMaxY(screen.visibleFrame)) {
+        check(NSMinY(hint.window.frame)>=NSMaxY(note.window.frame),"shortcuts hint defaults to above the note titlebar");
+    }
     check(note.window.keyWindow && note.window.firstResponder==note.editor,"shortcuts hint does not steal focus from editor");
 
     /* Verify shortcut summary covers all major categories */
@@ -623,13 +626,13 @@ static void shortcutsHintUIChecks(void) {
     [note fold:nil];
     check(!hint.visible && !note.collapsed,"unfolding note hides shortcuts hint");
 
-    /* 7. Bottom screen edge flips hint above titlebar */
-    NSRect nearBottom=note.window.frame;
-    nearBottom.origin.y=NSMinY(screen.visibleFrame)+4;
-    [note.window setFrame:nearBottom display:YES];
+    /* 7. Top screen edge flips hint below titlebar */
+    NSRect nearTop=note.window.frame;
+    nearTop.origin.y=NSMaxY(screen.visibleFrame)-nearTop.size.height-4;
+    [note.window setFrame:nearTop display:YES];
     [helpBtn performClick:nil];
-    check(hint.visible && NSContainsRect(screen.visibleFrame,hint.window.frame),"near-bottom note flips hint inside visible frame");
-    check(NSMinY(hint.window.frame)>=NSMinY(note.window.frame),"flipped hint opens above bottom-edge note titlebar");
+    check(hint.visible && NSContainsRect(screen.visibleFrame,hint.window.frame),"near-top note flips hint inside visible frame");
+    check(NSMaxY(hint.window.frame)<=NSMaxY(note.window.frame),"flipped hint opens below top-edge note titlebar");
 
     /* 8. Detaching note cleanly hides hint */
     [note detach];

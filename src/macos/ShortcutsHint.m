@@ -324,9 +324,9 @@ static const JNShortcutItem kRightShortcuts[] = {
 
     CGFloat rightEdge = note.window ? NSMaxX(note.window.frame) : NSMaxX(screenRect);
     CGFloat x = rightEdge - kHintWidth;
-    CGFloat y = NSMinY(screenRect) - kHintHeight - 4.0;
-    if (y < NSMinY(visible)) {
-        y = NSMaxY(screenRect) + 4.0;
+    CGFloat y = NSMaxY(screenRect) + 4.0;
+    if (y + kHintHeight > NSMaxY(visible)) {
+        y = NSMinY(screenRect) - kHintHeight - 4.0;
     }
     NSRect frame = JNConstrainFrame(NSMakeRect(x, y, kHintWidth, kHintHeight), visible);
     [self.window setFrame:frame display:YES];
