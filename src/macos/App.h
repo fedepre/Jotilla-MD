@@ -3,7 +3,7 @@
 #include "../date.h"
 
 NS_ASSUME_NONNULL_BEGIN
-@class JNApp, JNBrowser;
+@class JNApp, JNBrowser, JNSettings;
 FOUNDATION_EXPORT NSColor *JNColor(COLORREF color);
 FOUNDATION_EXPORT void JNError(NSError * _Nullable error);
 FOUNDATION_EXPORT void JNActivate(void);
@@ -66,6 +66,9 @@ FOUNDATION_EXPORT NSRect JNConstrainFrame(NSRect frame, NSRect visible);
 - (void)browse:(nullable id)sender;
 - (void)search:(nullable id)sender;
 - (void)chooseArchive:(nullable id)sender;
+- (void)showSettings:(nullable id)sender;
+- (BOOL)applySyncRoot:(nullable NSURL *)syncRootURL error:(NSError * _Nullable * _Nullable)error;
+- (void)didUpdateRoutes;
 - (void)reload:(nullable id)sender;
 - (BOOL)flush:(NSError * _Nullable * _Nullable)error;
 - (void)openRecord:(JNRecord *)record activate:(BOOL)activate;

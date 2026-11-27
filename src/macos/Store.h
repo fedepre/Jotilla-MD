@@ -6,6 +6,22 @@ FOUNDATION_EXPORT NSString *JNPlain(NSString *text);
 FOUNDATION_EXPORT BOOL JNWrite(NSData *data, NSURL *url, NSError * _Nullable * _Nullable error);
 FOUNDATION_EXPORT NSString * _Nullable JNNormalizeTags(NSString *text, NSError * _Nullable * _Nullable error);
 
+typedef NS_ENUM(NSInteger, JNRouteOrigin) {
+    JNRouteOriginDefault = 0,
+    JNRouteOriginShared = 1,
+    JNRouteOriginLocal = 2
+};
+
+@interface JNFolderInfo : NSObject
+@property(nonatomic) JNRouteOrigin origin;
+@property(nonatomic, copy, nullable) NSString *routeTag;
+@property(nonatomic, strong) NSURL *directoryURL;
+@property(nonatomic, copy, nullable) NSString *relativePath;
+@property(nonatomic, copy) NSString *displayName;
+@property(nonatomic, copy) NSString *folderKey;
+@property(nonatomic) BOOL shadowed;
+@end
+
 @interface JNRecord : NSObject
 @property(nonatomic, copy) NSString *identifier;
 @property(nonatomic, copy) NSString *filename;
@@ -18,6 +34,10 @@ FOUNDATION_EXPORT NSString * _Nullable JNNormalizeTags(NSString *text, NSError *
 @property(nonatomic) BOOL hasFrontmatter;
 @property(nonatomic, copy, nullable) NSString *createdISO;
 @property(nonatomic, copy, nullable) NSString *updatedISO;
+@property(nonatomic, strong, nullable) NSURL *folderURL;
+@property(nonatomic) JNRouteOrigin routeOrigin;
+@property(nonatomic, copy, nullable) NSString *routeTag;
+@property(nonatomic, copy, nullable) NSString *folderKey;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *settings;
 @property(nonatomic, strong) NSMutableArray<NSArray<NSString *> *> *yamlExtras;
 @end
@@ -26,9 +46,19 @@ FOUNDATION_EXPORT NSString * _Nullable JNNormalizeTags(NSString *text, NSError *
    files on its one serial queue; editor contents never enter the search cache. */
 @interface JNStore : NSObject
 @property(nonatomic, strong, readonly) NSURL *directory;
+@property(nonatomic, strong, readonly) NSURL *localConfigURL;
+@property(nonatomic, strong, readonly, nullable) NSURL *syncRootURL;
+@property(nonatomic, strong, readonly, nullable) NSURL *routesFileURL;
+@property(nonatomic, copy, readonly) NSString *defaultRelativeDir;
+@property(nonatomic, strong, readonly) NSArray<JNFolderInfo *> *folders;
+@property(nonatomic, strong, readonly) NSArray<JNFolderInfo *> *configuredRoutes;
 @property(nonatomic, strong, readonly) NSArray<JNRecord *> *records;
 @property(nonatomic, strong, readonly) NSMutableDictionary<NSString *, NSString *> *preferences;
+
 - (nullable instancetype)initWithDirectory:(NSURL *)directory error:(NSError * _Nullable * _Nullable)error;
+- (nullable instancetype)initWithLocalConfigURL:(NSURL *)localConfigURL
+                              fallbackDirectory:(nullable NSURL *)fallbackDirectory
+                                          error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)reload:(NSError * _Nullable * _Nullable)error;
 - (JNRecord *)newRecord;
 - (nullable NSAttributedString *)read:(JNRecord *)record error:(NSError * _Nullable * _Nullable)error;
@@ -38,6 +68,21 @@ FOUNDATION_EXPORT NSString * _Nullable JNNormalizeTags(NSString *text, NSError *
 - (BOOL)remove:(JNRecord *)record error:(NSError * _Nullable * _Nullable)error;
 - (NSURL *)URLForRecord:(JNRecord *)record;
 - (NSURL *)URLFor:(JNRecord *)record extension:(NSString *)extension;
+
+- (BOOL)setSyncRoot:(nullable NSURL *)syncRootURL
+    detectedExistingRoutes:(nullable BOOL *)outDetected
+                     error:(NSError * _Nullable * _Nullable)error;
+- (BOOL)setDefaultRelativeDirectory:(NSString *)relPath error:(NSError * _Nullable * _Nullable)error;
+- (JNRouteOrigin)classifyFolderURL:(NSURL *)folderURL storedPath:(NSString * _Nullable * _Nullable)outStoredPath;
+- (BOOL)assignTag:(NSString *)tag
+      toFolderURL:(NSURL *)folderURL
+        outOrigin:(nullable JNRouteOrigin *)outOrigin
+            error:(NSError * _Nullable * _Nullable)error;
+- (BOOL)removeRouteForTag:(NSString *)tag origin:(JNRouteOrigin)origin error:(NSError * _Nullable * _Nullable)error;
+- (NSURL *)destinationDirectoryForTags:(NSString *)tags
+                                origin:(nullable JNRouteOrigin *)outOrigin
+                            matchedTag:(NSString * _Nullable * _Nullable)outMatchedTag;
+
 - (nullable JNStore *)copyToDirectory:(NSURL *)directory error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)removeTransferredFiles:(JNStore *)destination error:(NSError * _Nullable * _Nullable)error;
 @end

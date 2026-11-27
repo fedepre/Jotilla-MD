@@ -390,8 +390,8 @@ static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger 
     NSRect frame = self.window.frame;
     if (!_collapsed) _expandedHeight = frame.size.height;
     NSMutableDictionary *s = _record.settings;
-    s[@"mac_x"] = @(frame.origin.x).stringValue; s[@"mac_y"] = @(frame.origin.y).stringValue;
-    s[@"mac_width"] = @(frame.size.width).stringValue; s[@"mac_height"] = @(_expandedHeight).stringValue;
+    s[@"mac_x"] = @((NSInteger)llround(frame.origin.x)).stringValue; s[@"mac_y"] = @((NSInteger)llround(frame.origin.y)).stringValue;
+    s[@"mac_width"] = @((NSInteger)llround(frame.size.width)).stringValue; s[@"mac_height"] = @((NSInteger)llround(_expandedHeight)).stringValue;
     s[@"open"] = @"1"; s[@"collapsed"] = _collapsed ? @"1" : @"0";
     s[@"palette"] = @(_palette).stringValue; s[@"color"] = @(_color).stringValue;
     s[@"scroll"] = _scrolling ? @"1" : @"0";
@@ -442,7 +442,14 @@ static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger 
     if (!input) return; NSError *error = nil;
     NSString *tags = JNNormalizeTags(input,&error);
     if (!tags) { JNError(error); return; }
-    _record.tags = tags; _dirty = YES; [self schedule];
+    _record.tags = tags; _dirty = YES;
+    NSString *trimmedTitle = [_record.title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *trimmedBody = [_editor.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (_record.persisted || trimmedTitle.length || trimmedBody.length) {
+        if (![self flush:&error]) JNError(error);
+    } else {
+        [self schedule];
+    }
 }
 - (void)chooseDate:(id)sender {
     (void)sender;
@@ -991,6 +998,11 @@ static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger 
     NSData *data = [self.app.store serializedMarkdownFor:_record text:_editor.textStorage error:&error];
     if (!data || !JNWrite(data,panel.URL,&error)) JNError(error);
 }
+- (void)revealFolder:(id)sender {
+    (void)sender;
+    NSURL *dir = _record.folderURL ?: self.app.store.directory;
+    if (dir) [NSWorkspace.sharedWorkspace openURL:dir];
+}
 - (NSMenu *)contextMenu {
     NSMenu *menu = [NSMenu new];
     NSArray *names = @[@"Rename…",@"Tags…",@"Assign day…",@"Fold / expand",@"Save now",@"Export a Markdown copy…"];
@@ -1014,7 +1026,7 @@ static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger 
     for(NSInteger p=0;p<DEFAULT_PALETTE_COUNT;++p) { NSMenuItem *item=[defaults addItemWithTitle:JNPaletteName(p) action:@selector(defaultPalette:) keyEquivalent:@""]; item.target=self.app; item.tag=p; item.state=self.app.sessionPalette==p?NSControlStateValueOn:NSControlStateValueOff; }
     NSMenu *opacity = [NSMenu new]; [menu addItemWithTitle:@"Opacity" action:nil keyEquivalent:@""].submenu = opacity;
     for (NSInteger percent=100;percent>=60;percent-=10) { NSMenuItem *item = [opacity addItemWithTitle:[NSString stringWithFormat:@"%ld%%",(long)percent] action:@selector(opacity:) keyEquivalent:@""]; item.target = self; item.tag = percent; }
-    NSMenuItem *reveal=[menu addItemWithTitle:@"Open notes folder" action:@selector(revealArchive:) keyEquivalent:@""]; reveal.target=self.app;
+    NSMenuItem *reveal=[menu addItemWithTitle:@"Open notes folder" action:@selector(revealFolder:) keyEquivalent:@""]; reveal.target=self;
     NSMenuItem *archive = [menu addItemWithTitle:@"Note explorer" action:@selector(browse:) keyEquivalent:@""]; archive.target = self.app;
     return menu;
 }

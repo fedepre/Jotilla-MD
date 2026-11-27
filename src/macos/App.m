@@ -1,4 +1,5 @@
 #import "App.h"
+#import "Settings.h"
 #import <Carbon/Carbon.h>
 #import <ServiceManagement/ServiceManagement.h>
 
@@ -27,10 +28,11 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
 @implementation JNApp {
     NSStatusItem *_status;
     JNBrowser *_browser;
+    JNSettings *_settings;
     EventHotKeyRef _hotkey, _hotkeyPlus, _hotkeyShiftPlus;
     EventHandlerRef _handler;
     BOOL _launched, _quitting;
-    NSURL *_configuration;
+    NSURL *_configuration, *_localConfigURL;
     NSInteger _sessionPalette, _nextColor, _colorsLeft;
     unsigned char _colorBag[COLOR_COUNT];
     BOOL _shuffle;
@@ -88,27 +90,48 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     self.startup = self.startup || launch.enumCodeValue == keyAELaunchedAsLogInItem;
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     NSURL *directory=self.initialDirectory;
-    if (!self.portable) {
+    if (!self.portable && !directory) {
         NSURL *support=[NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:&error];
         NSURL *root=support ? JNProfileRoot(support) : nil;
         if (!support || ![NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]) { JNError(error); [NSApp terminate:nil]; return; }
         _configuration=[root URLByAppendingPathComponent:@"archive.path"];
-        if (!directory) {
-            NSString *saved=[NSString stringWithContentsOfURL:_configuration encoding:NSUTF8StringEncoding error:NULL];
-            saved=[saved stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            if (saved.length) {
-                directory=[NSURL fileURLWithPath:saved isDirectory:YES];
-                BOOL isDirectory=NO;
-                if (![NSFileManager.defaultManager fileExistsAtPath:directory.path isDirectory:&isDirectory] || !isDirectory) {
-                    JNError([NSError errorWithDomain:@"Jotilla" code:1 userInfo:@{NSLocalizedDescriptionKey:@"The configured archive is unavailable. Reconnect its drive. Its location has not been changed."}]); [NSApp terminate:nil]; return;
-                }
-            } else directory=[root URLByAppendingPathComponent:@"notes" isDirectory:YES];
+        _localConfigURL=[root URLByAppendingPathComponent:@"local_config.json"];
+        BOOL hasLocalConfig=[NSFileManager.defaultManager fileExistsAtPath:_localConfigURL.path];
+        NSString *saved=[NSString stringWithContentsOfURL:_configuration encoding:NSUTF8StringEncoding error:NULL];
+        saved=[saved stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSURL *fallback=[root URLByAppendingPathComponent:@"notes" isDirectory:YES];
+        if (!hasLocalConfig && saved.length) {
+            NSURL *legacy=[NSURL fileURLWithPath:saved isDirectory:YES];
+            BOOL isDirectory=NO;
+            if (![NSFileManager.defaultManager fileExistsAtPath:legacy.path isDirectory:&isDirectory] || !isDirectory) {
+                JNError([NSError errorWithDomain:@"Jotilla" code:1 userInfo:@{NSLocalizedDescriptionKey:@"The configured archive is unavailable. Reconnect its drive. Its location has not been changed."}]); [NSApp terminate:nil]; return;
+            }
+            fallback=legacy;
         }
+        self.store=[[JNStore alloc] initWithLocalConfigURL:_localConfigURL fallbackDirectory:fallback error:&error];
+        if (!self.store) { JNError(error); [NSApp terminate:nil]; return; }
+        if (!hasLocalConfig && !saved.length && !self.startup) {
+            NSAlert *onboarding=[NSAlert new];
+            onboarding.messageText=@"Set up your Cloud Sync folder";
+            onboarding.informativeText=@"Choose your Google Drive, OneDrive, or iCloud Drive folder to sync notes and tag routes across devices, or keep notes local on this Mac.";
+            [onboarding addButtonWithTitle:@"Choose Sync Folder…"];
+            [onboarding addButtonWithTitle:@"Use Local Default"];
+            if ([onboarding runModal]==NSAlertFirstButtonReturn) {
+                NSOpenPanel *panel=[NSOpenPanel openPanel]; panel.canChooseDirectories=YES; panel.canChooseFiles=NO;
+                panel.canCreateDirectories=YES; panel.treatsFilePackagesAsDirectories=YES;
+                panel.message=@"Select your Cloud Sync root folder (e.g. Google Drive, OneDrive, or iCloud Drive).";
+                if ([panel runModal]==NSModalResponseOK && panel.URL) {
+                    BOOL detected=NO;
+                    if (![self.store setSyncRoot:panel.URL detectedExistingRoutes:&detected error:&error]) JNError(error);
+                }
+            }
+        }
+    } else {
+        if (!directory) directory=[self pickDirectory];
+        if (!directory) { [NSApp terminate:nil]; return; }
+        self.store=[[JNStore alloc] initWithDirectory:directory error:&error];
+        if (!self.store) { JNError(error); [NSApp terminate:nil]; return; }
     }
-    if (!directory) directory=[self pickDirectory];
-    if (!directory) { [NSApp terminate:nil]; return; }
-    self.store=[[JNStore alloc] initWithDirectory:directory error:&error];
-    if (!self.store) { JNError(error); [NSApp terminate:nil]; return; }
     [self installMenu];
     EventTypeSpec spec={kEventClassKeyboard,kEventHotKeyPressed};
     OSStatus status=InstallEventHandler(GetApplicationEventTarget(),hotkey,1,&spec,(__bridge void *)self,&_handler);
@@ -134,12 +157,13 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     NSArray *menus=@[appMenu,file,edit,format]; NSArray *titles=@[@"Jotilla",@"File",@"Edit",@"Format"];
     for (NSUInteger i=0;i<menus.count;++i) [main addItemWithTitle:titles[i] action:nil keyEquivalent:@""].submenu=menus[i];
     [appMenu addItemWithTitle:@"About Jotilla" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    NSMenuItem *prefs=[appMenu addItemWithTitle:@"Sync & Folders…" action:@selector(showSettings:) keyEquivalent:@","]; prefs.target=self;
     NSMenuItem *login=[appMenu addItemWithTitle:@"Start at login" action:@selector(toggleLogin:) keyEquivalent:@""]; login.target=self;
     login.state=SMAppService.mainAppService.status==SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
     [appMenu addItem:NSMenuItem.separatorItem]; [appMenu addItemWithTitle:@"Quit Jotilla" action:@selector(terminate:) keyEquivalent:@"q"];
-    NSArray *commands=@[@"New note",@"Note explorer",@"Search notes",@"Open archive…",@"Reload external edits"];
-    NSArray *keys=@[@"n",@"e",@"f",@"o",@"r"];
-    SEL actions[]={@selector(newNote:),@selector(browse:),@selector(search:),@selector(chooseArchive:),@selector(reload:)};
+    NSArray *commands=@[@"New note",@"Note explorer",@"Search notes",@"Open archive…",@"Sync & Folders…",@"Reload external edits"];
+    NSArray *keys=@[@"n",@"e",@"f",@"o",@"",@"r"];
+    SEL actions[]={@selector(newNote:),@selector(browse:),@selector(search:),@selector(chooseArchive:),@selector(showSettings:),@selector(reload:)};
     for (NSUInteger i=0;i<commands.count;++i) { NSMenuItem *item=[file addItemWithTitle:commands[i] action:actions[i] keyEquivalent:keys[i]]; item.target=self; }
     NSArray *editNames=@[@"Undo",@"Redo",@"Cut",@"Copy",@"Paste",@"Select all"];
     NSArray *editKeys=@[@"z",@"Z",@"x",@"c",@"v",@"a"];
@@ -231,7 +255,7 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     }
     for (JNRecord *record in self.store.records) if ([record.identifier isEqual:identifier]) {
         [self openRecord:record activate:YES];
-        note=self.notes[identifier];
+        note=self.notes[record.identifier];
         if (note.collapsed) [note fold:nil];
         return;
     }
@@ -294,6 +318,28 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     for(JNNote *note in self.notes.allValues) [note detach]; [self.notes removeAllObjects]; self.store=next;
     if(![previous removeTransferredFiles:next error:&error]) JNError(error);
     [_browser invalidate]; [self restore]; [self browse:nil];
+}
+- (void)showSettings:(id)sender {
+    (void)sender;
+    if (!self.store) return;
+    if (!_settings) _settings=[[JNSettings alloc] initWithApp:self];
+    JNActivate(); [_settings showWindow:nil];
+}
+- (BOOL)applySyncRoot:(NSURL *)syncRootURL error:(NSError **)error {
+    if (![self flush:error]) return NO;
+    BOOL detected=NO;
+    if (![self.store setSyncRoot:syncRootURL detectedExistingRoutes:&detected error:error]) return NO;
+    for (JNNote *note in self.notes.allValues) [note detach];
+    [self.notes removeAllObjects];
+    [_browser invalidate];
+    [self restore];
+    [self changed];
+    [_settings refresh];
+    return YES;
+}
+- (void)didUpdateRoutes {
+    [_browser invalidate];
+    [_settings refresh];
 }
 - (void)reload:(id)sender {
     (void)sender; NSError *error=nil;

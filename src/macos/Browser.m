@@ -47,7 +47,22 @@
     NSMutableParagraphStyle *single=[NSMutableParagraphStyle new]; single.lineBreakMode=NSLineBreakByTruncatingTail;
     NSDictionary *titleStyle=@{NSFontAttributeName:JNFont(12,YES),NSForegroundColorAttributeName:JNColor(palette_bar_ink((int)p,(int)c)),NSParagraphStyleAttributeName:single};
     NSString *title=_preview[@"title"] ?: _entry[@"title"] ?: @"";
-    [title drawInRect:NSInsetRect(bar,9,5) withAttributes:titleStyle];
+    NSInteger origin=[_entry[@"folderOrigin"] integerValue];
+    NSRect titleRect=NSMakeRect(bar.origin.x+9,bar.origin.y+5,bar.size.width-(origin!=JNRouteOriginDefault?34:18),bar.size.height-10);
+    [title drawInRect:titleRect withAttributes:titleStyle];
+    if(origin!=JNRouteOriginDefault) {
+        NSString *symName=(origin==JNRouteOriginShared)?@"icloud":@"folder";
+        NSImage *badge=[[NSImage imageWithSystemSymbolName:symName accessibilityDescription:nil]
+            imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:11 weight:NSFontWeightRegular]];
+        if(badge) {
+            badge=[badge copy];
+            [badge lockFocus];
+            [JNColor(palette_bar_ink((int)p,(int)c)) set];
+            NSRectFillUsingOperation(NSMakeRect(0,0,badge.size.width,badge.size.height),NSCompositingOperationSourceAtop);
+            [badge unlockFocus];
+            [badge drawInRect:NSMakeRect(NSMaxX(bar)-22,bar.origin.y+7,14,14) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:0.85 respectFlipped:YES hints:nil];
+        }
+    }
     NSDictionary *bodyStyle=@{NSFontAttributeName:JNFont(12,NO),NSForegroundColorAttributeName:JNColor(palette_ink((int)p,(int)c))};
     NSString *body=_entry[@"excerpt"] ?: _preview[@"body"] ?: @"";
     NSMutableAttributedString *rich=[[NSMutableAttributedString alloc] initWithString:body attributes:bodyStyle];
@@ -101,7 +116,7 @@
     NSScrollView *_scroll,*_sidebarScroll,*_calendarScroll;
     NSTableView *_sidebar;
     NSSegmentedControl *_modes;
-    NSButton *_archiveButton,*_calendarButton,*_openButton,*_trashButton,*_previousYear,*_nextYear,*_today;
+    NSButton *_settingsButton,*_calendarButton,*_openButton,*_trashButton,*_previousYear,*_nextYear,*_today;
     NSTextField *_status,*_year;
     JNCalendar *_calendar;
     NSMutableArray<NSDictionary *> *_results;
@@ -128,15 +143,15 @@
     _previewQueue=[NSOperationQueue new]; _previewQueue.maxConcurrentOperationCount=1; _previewQueue.qualityOfService=NSQualityOfServiceUtility;
     _previewCache=[NSCache new]; _previewCache.countLimit=256; _previewCache.totalCostLimit=1024*1024; _pendingPreviews=[NSMutableSet set];
     _search=[[NSSearchField alloc] initWithFrame:NSZeroRect]; _search.placeholderString=@"Search notes, #tags, \"phrases\", -#"; _search.delegate=self; _search.drawsBackground=YES; _search.backgroundColor=NSColor.whiteColor; [content addSubview:_search];
-    _modes=[NSSegmentedControl segmentedControlWithLabels:@[@"Dates",@"Tags"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(sidebarMode:)]; _modes.selectedSegment=0; [content addSubview:_modes];
-    _archiveButton=[NSButton buttonWithTitle:@"Archive…" target:app action:@selector(chooseArchive:)]; [content addSubview:_archiveButton];
+    _modes=[NSSegmentedControl segmentedControlWithLabels:@[@"Dates",@"Tags",@"Folders"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(sidebarMode:)]; _modes.selectedSegment=0; [content addSubview:_modes];
+    _settingsButton=[NSButton buttonWithTitle:@"Sync & Folders…" target:app action:@selector(showSettings:)]; [content addSubview:_settingsButton];
     _calendarButton=[NSButton buttonWithImage:[[NSImage imageWithSystemSymbolName:@"calendar" accessibilityDescription:@"Calendar"] imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:16 weight:NSFontWeightMedium]] target:self action:@selector(toggleCalendar:)];
     _calendarButton.title=@""; _calendarButton.buttonType=NSButtonTypePushOnPushOff; _calendarButton.imagePosition=NSImageOnly;
     _calendarButton.bezelStyle=NSBezelStyleToolbar; _calendarButton.imageScaling=NSImageScaleNone;
     _calendarButton.toolTip=@"Calendar / notes"; [_calendarButton setAccessibilityLabel:_calendarButton.toolTip]; [content addSubview:_calendarButton];
     _sidebarScroll=[[NSScrollView alloc] initWithFrame:NSZeroRect]; _sidebarScroll.hasVerticalScroller=YES; _sidebarScroll.drawsBackground=YES; _sidebarScroll.backgroundColor=JNColor(RGB(235,226,209));
     _sidebar=[[NSTableView alloc] initWithFrame:NSZeroRect]; _sidebar.headerView=nil; _sidebar.rowHeight=28; _sidebar.backgroundColor=_sidebarScroll.backgroundColor; _sidebar.delegate=self; _sidebar.dataSource=self;
-    NSTableColumn *column=[[NSTableColumn alloc] initWithIdentifier:@"filter"]; column.width=168; [_sidebar addTableColumn:column]; _sidebarScroll.documentView=_sidebar; [content addSubview:_sidebarScroll];
+    NSTableColumn *column=[[NSTableColumn alloc] initWithIdentifier:@"filter"]; column.width=202; [_sidebar addTableColumn:column]; _sidebarScroll.documentView=_sidebar; [content addSubview:_sidebarScroll];
     _scroll=[[NSScrollView alloc] initWithFrame:NSZeroRect]; _scroll.hasVerticalScroller=YES; _scroll.drawsBackground=NO;
     _cards=[[JNCards alloc] initWithFrame:NSZeroRect]; _cards.browser=self; _cards.dataSource=self; _cards.delegate=self; _cards.selectable=YES; _cards.allowsMultipleSelection=YES; _cards.backgroundColors=@[JNColor(RGB(244,238,226))];
     NSCollectionViewFlowLayout *flow=[NSCollectionViewFlowLayout new]; flow.minimumInteritemSpacing=4; flow.minimumLineSpacing=4; flow.sectionInset=NSEdgeInsetsMake(0,0,8,0); _cards.collectionViewLayout=flow;
@@ -156,9 +171,9 @@
     [window setFrame:JNConstrainFrame(window.frame,NSScreen.mainScreen.visibleFrame) display:NO]; return self;
 }
 - (void)layoutViews {
-    NSSize size=self.window.contentView.bounds.size; CGFloat w=size.width,h=size.height,sidebar=176;
-    _modes.frame=NSMakeRect(10,h-39,sidebar,28); _search.frame=NSMakeRect(_calendarVisible?10:sidebar+20,h-39,w-(_calendarVisible?150:sidebar+160),28);
-    _archiveButton.frame=NSMakeRect(w-132,h-40,88,30); _calendarButton.frame=NSMakeRect(w-39,h-40,30,30);
+    NSSize size=self.window.contentView.bounds.size; CGFloat w=size.width,h=size.height,sidebar=210;
+    _modes.frame=NSMakeRect(10,h-39,sidebar,28); _search.frame=NSMakeRect(_calendarVisible?10:sidebar+20,h-39,w-(_calendarVisible?178:sidebar+188),28);
+    _settingsButton.frame=NSMakeRect(w-160,h-40,116,30); _calendarButton.frame=NSMakeRect(w-39,h-40,30,30);
     _sidebarScroll.frame=NSMakeRect(10,40,sidebar,h-88); _sidebar.tableColumns.firstObject.width=sidebar;
     _scroll.frame=NSMakeRect(sidebar+20,40,w-sidebar-30,h-88);
     NSCollectionViewFlowLayout *flow=(NSCollectionViewFlowLayout *)_cards.collectionViewLayout;
@@ -189,8 +204,18 @@
 - (void)filterTag:(NSString *)tag { _modes.selectedSegment=1; _sidebarFilter=tag; [self showNotes]; [self refresh]; }
 - (void)sidebarMode:(id)sender { (void)sender; _sidebarFilter=nil; [self refresh]; }
 - (void)rebuildSidebar:(NSArray *)snapshot {
-    NSMutableArray *items=[NSMutableArray arrayWithObject:@{@"name":@"All notes",@"filter":@""}]; NSMutableDictionary<NSString *,NSNumber *> *counts=[NSMutableDictionary dictionary];
-    if(_modes.selectedSegment==1) {
+    NSMutableArray *items=[NSMutableArray arrayWithObject:@{@"name":_modes.selectedSegment==2?@"All folders":@"All notes",@"filter":@"",@"origin":@(-1),@"synced":@(NO),@"tooltip":@""}]; NSMutableDictionary<NSString *,NSNumber *> *counts=[NSMutableDictionary dictionary];
+    if(_modes.selectedSegment==2) {
+        for(NSDictionary *entry in snapshot) { NSString *fkey=entry[@"folderKey"] ?: @""; counts[fkey]=@([counts[fkey] unsignedIntegerValue]+1); }
+        BOOL synced=(self.app.store.syncRootURL!=nil);
+        for(JNFolderInfo *folder in self.app.store.folders) {
+            NSUInteger count=[counts[folder.folderKey] unsignedIntegerValue];
+            NSString *label=folder.origin==JNRouteOriginDefault
+                ? [NSString stringWithFormat:@"%@ (%lu)",folder.displayName,(unsigned long)count]
+                : [NSString stringWithFormat:@"#%@ — %@ (%lu)",folder.routeTag ?: @"",folder.relativePath ?: folder.directoryURL.lastPathComponent,(unsigned long)count];
+            [items addObject:@{@"name":label,@"filter":folder.folderKey,@"origin":@(folder.origin),@"synced":@(synced),@"tooltip":folder.directoryURL.path}];
+        }
+    } else if(_modes.selectedSegment==1) {
         NSUInteger untagged=0;
         for(NSDictionary *entry in snapshot) { NSString *tags=entry[@"tags"]; if(!tags.length) ++untagged; else for(NSString *tag in [tags componentsSeparatedByString:@";"]) counts[tag]=@([counts[tag] unsignedIntegerValue]+1); }
         [items addObject:@{@"name":[NSString stringWithFormat:@"Untagged (%lu)",(unsigned long)untagged],@"filter":@"-#"}];
@@ -208,12 +233,12 @@
     if(selected==NSNotFound) { selected=0; _sidebarFilter=nil; } [_sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:selected] byExtendingSelection:NO]; _rebuilding=NO;
 }
 - (NSDictionary *)entryForRecord:(JNRecord *)r {
-    return @{@"id":r.identifier,@"filename":r.filename,@"url":[self.app.store URLForRecord:r],@"tags":r.tags,@"day":@(r.day),@"created":@(r.createdDay),@"title":r.displayTitle.length?r.displayTitle:r.title,@"palette":r.settings[@"palette"] ?: @"0",@"color":r.settings[@"color"] ?: @"0",@"cache":[NSString stringWithFormat:@"%lu:%@:%lu",(unsigned long)_cacheEpoch,r.identifier,(unsigned long)r.revision]};
+    return @{@"id":r.identifier,@"filename":r.filename,@"url":[self.app.store URLForRecord:r],@"tags":r.tags,@"day":@(r.day),@"created":@(r.createdDay),@"title":r.displayTitle.length?r.displayTitle:r.title,@"palette":r.settings[@"palette"] ?: @"0",@"color":r.settings[@"color"] ?: @"0",@"folderKey":r.folderKey ?: @"",@"folderOrigin":@(r.routeOrigin),@"routeTag":r.routeTag ?: @"",@"folderName":r.folderURL.lastPathComponent ?: @"",@"cache":[NSString stringWithFormat:@"%lu:%@:%lu",(unsigned long)_cacheEpoch,r.identifier,(unsigned long)r.revision]};
 }
 - (void)recordChanged:(JNRecord *)record {
     if(!self.window.visible) { _needsRefresh=YES; return; }
     NSNumber *index=_recordIndices[record.identifier];
-    if(!record.persisted || !index || _search.stringValue.length || _sidebarFilter.length || ![_results[index.unsignedIntegerValue][@"tags"] isEqual:record.tags]) { [self refresh]; return; }
+    if(!record.persisted || !index || _search.stringValue.length || _sidebarFilter.length || ![_results[index.unsignedIntegerValue][@"tags"] isEqual:record.tags] || ![_results[index.unsignedIntegerValue][@"folderKey"] isEqual:(record.folderKey ?: @"")]) { [self refresh]; return; }
     NSDictionary *previous=_results[index.unsignedIntegerValue], *entry=[self entryForRecord:record];
     _results[index.unsignedIntegerValue]=entry; _filtered=_results;
     if(![previous[@"day"] isEqual:entry[@"day"]]) {
@@ -238,7 +263,8 @@
     for(NSDictionary *entry in snapshot) {
         if(![query acceptsTags:entry[@"tags"]]) continue;
         if(_sidebarFilter.length && !_calendarVisible) {
-            if(_modes.selectedSegment==1) { NSArray *tags=[entry[@"tags"] componentsSeparatedByString:@";"]; if([_sidebarFilter isEqual:@"-#"] ? [entry[@"tags"] length]!=0 : ![tags containsObject:_sidebarFilter]) continue; }
+            if(_modes.selectedSegment==2) { if(![entry[@"folderKey"] isEqual:_sidebarFilter]) continue; }
+            else if(_modes.selectedSegment==1) { NSArray *tags=[entry[@"tags"] componentsSeparatedByString:@";"]; if([_sidebarFilter isEqual:@"-#"] ? [entry[@"tags"] length]!=0 : ![tags containsObject:_sidebarFilter]) continue; }
             else if(![[entry[@"created"] stringValue] hasPrefix:_sidebarFilter]) continue;
         }
         [candidates addObject:entry];
@@ -326,7 +352,29 @@
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return (NSInteger)(table==_sidebar?_sidebarItems.count:_dayItems.count); }
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     NSTextField *field=[table makeViewWithIdentifier:column.identifier owner:self]; if(!field) { field=[NSTextField labelWithString:@""]; field.identifier=column.identifier; field.lineBreakMode=NSLineBreakByTruncatingTail; field.font=[NSFont systemFontOfSize:12]; }
-    if(table==_sidebar) { field.stringValue=_sidebarItems[(NSUInteger)row][@"name"]; field.textColor=JNColor(RGB(58,52,43)); }
+    if(table==_sidebar) {
+        NSDictionary *item=_sidebarItems[(NSUInteger)row];
+        field.textColor=JNColor(RGB(58,52,43));
+        field.toolTip=item[@"tooltip"];
+        NSInteger origin=item[@"origin"] ? [item[@"origin"] integerValue] : -1;
+        if(_modes.selectedSegment==2 && origin>=0) {
+            BOOL isCloud=(origin==JNRouteOriginShared) || (origin==JNRouteOriginDefault && [item[@"synced"] boolValue]);
+            NSImage *sym=[[NSImage imageWithSystemSymbolName:isCloud?@"icloud":@"folder" accessibilityDescription:nil]
+                imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:11 weight:NSFontWeightRegular]];
+            NSMutableAttributedString *attr=[NSMutableAttributedString new];
+            if(sym) {
+                NSTextAttachment *att=[NSTextAttachment new];
+                att.image=sym;
+                att.bounds=NSMakeRect(0,-2,13,12);
+                [attr appendAttributedString:[NSAttributedString attributedStringWithAttachment:att]];
+                [attr appendAttributedString:[[NSAttributedString alloc] initWithString:@" "]];
+            }
+            [attr appendAttributedString:[[NSAttributedString alloc] initWithString:item[@"name"] attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:12],NSForegroundColorAttributeName:JNColor(RGB(58,52,43))}]];
+            field.attributedStringValue=attr;
+        } else {
+            field.stringValue=item[@"name"];
+        }
+    }
     else { NSDictionary *entry=_dayItems[(NSUInteger)row],*preview=[_previewCache objectForKey:entry[@"cache"]]; NSString *title=preview[@"title"]; if(!title.length) title=entry[@"title"]; if(!title.length) title=[preview[@"body"] componentsSeparatedByString:@"\n"].firstObject; field.stringValue=title.length?title:@"Untitled"; [self requestPreview:entry]; }
     return field;
 }

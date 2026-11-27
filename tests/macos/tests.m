@@ -78,12 +78,142 @@ static void markdownBridgeChecks(void) {
     require(JNParseColorName(@"3:2", &p, &c) && p == 3 && c == 2, "indexed color parsing");
     require(!JNParseColorName(@"999:0", &p, &c) && !JNParseColorName(@"unknown", &p, &c), "invalid color names rejected");
 }
-int main(void) {
-    @autoreleasepool {
+static void routingAndDualConfigChecks(void) {
+    NSURL *base=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:[@"Jotilla-m4-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSURL *profileMac1=[base URLByAppendingPathComponent:@"profile-mac1" isDirectory:YES];
+    NSURL *profileMac2=[base URLByAppendingPathComponent:@"profile-mac2" isDirectory:YES];
+    NSURL *syncRoot=[base URLByAppendingPathComponent:@"CloudDrive" isDirectory:YES];
+    NSURL *localOutside=[base URLByAppendingPathComponent:@"LocalOnly" isDirectory:YES];
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSError *error=nil;
+    require([fm createDirectoryAtURL:profileMac1 withIntermediateDirectories:YES attributes:nil error:&error] &&
+            [fm createDirectoryAtURL:profileMac2 withIntermediateDirectories:YES attributes:nil error:&error] &&
+            [fm createDirectoryAtURL:syncRoot withIntermediateDirectories:YES attributes:nil error:&error] &&
+            [fm createDirectoryAtURL:localOutside withIntermediateDirectories:YES attributes:nil error:&error],"create M4 routing test directories");
+
+    NSURL *cfg1=[profileMac1 URLByAppendingPathComponent:@"local_config.json"];
+    NSURL *fallback1=[profileMac1 URLByAppendingPathComponent:@"notes" isDirectory:YES];
+    JNStore *store=[[JNStore alloc] initWithLocalConfigURL:cfg1 fallbackDirectory:fallback1 error:&error];
+    require(store!=nil,"init store with local_config.json");
+
+    /* First-device sync_root onboarding creates routes.json and Jotilla/Inbox */
+    BOOL detected=YES;
+    require([store setSyncRoot:syncRoot detectedExistingRoutes:&detected error:&error] && !detected,"first device creates fresh routes.json");
+    NSURL *routesFile=[syncRoot URLByAppendingPathComponent:@"Jotilla/routes.json"];
+    NSURL *inboxDir=[syncRoot URLByAppendingPathComponent:@"Jotilla/Inbox" isDirectory:YES];
+    require([fm fileExistsAtPath:routesFile.path] && [fm fileExistsAtPath:inboxDir.path],"routes.json and default Inbox created");
+
+    /* Classify & assign shared route inside sync_root vs local route outside sync_root */
+    NSURL *clientADir=[syncRoot URLByAppendingPathComponent:@"Clienti/ClienteA/_notes" isDirectory:YES];
+    NSURL *personalDir=[syncRoot URLByAppendingPathComponent:@"Note/Personale" isDirectory:YES];
+    NSString *stored=nil;
+    require([store classifyFolderURL:clientADir storedPath:&stored]==JNRouteOriginShared && [stored isEqual:@"Clienti/ClienteA/_notes"],"inside sync_root classified as shared relative path");
+    require([store classifyFolderURL:localOutside storedPath:&stored]==JNRouteOriginLocal,"outside sync_root classified as local");
+
+    JNRouteOrigin assignedOrigin=JNRouteOriginDefault;
+    require([store assignTag:@"cliente-a" toFolderURL:clientADir outOrigin:&assignedOrigin error:&error] && assignedOrigin==JNRouteOriginShared,"assign shared route #cliente-a");
+    require([store assignTag:@"personale" toFolderURL:personalDir outOrigin:&assignedOrigin error:&error] && assignedOrigin==JNRouteOriginShared,"assign shared route #personale");
+    require([store assignTag:@"bozze-locali" toFolderURL:localOutside outOrigin:&assignedOrigin error:&error] && assignedOrigin==JNRouteOriginLocal,"assign local route #bozze-locali");
+
+    NSString *routesJSON=[NSString stringWithContentsOfURL:routesFile encoding:NSUTF8StringEncoding error:&error];
+    require([routesJSON containsString:@"\"cliente-a\": \"Clienti/ClienteA/_notes\""] && ![routesJSON containsString:@"bozze-locali"],"routes.json stores only relative cloud paths");
+    NSString *localJSON=[NSString stringWithContentsOfURL:cfg1 encoding:NSUTF8StringEncoding error:&error];
+    require([localJSON containsString:@"bozze-locali"] && ![localJSON containsString:@"\"cliente-a\""],"local_config.json stores sync_root and local_routes");
+
+    /* New note starts in Inbox, then physically moves on tag change, priority local > shared, first mapped tag wins */
+    JNRecord *note=[store newRecord];
+    note.title=@"Piano Q4";
+    require([store save:note text:rich(@"Contenuto iniziale") error:&error],"save untagged note in Inbox");
+    NSURL *inboxFile=[inboxDir URLByAppendingPathComponent:note.filename];
+    require([fm fileExistsAtPath:inboxFile.path] && note.routeOrigin==JNRouteOriginDefault,"untagged note written to Inbox");
+
+    note.tags=@"cliente-a;personale";
+    require([store save:note text:rich(@"Contenuto cliente A") error:&error],"save note after adding #cliente-a;#personale");
+    NSURL *clientAFile=[clientADir URLByAppendingPathComponent:note.filename];
+    require([fm fileExistsAtPath:clientAFile.path] && ![fm fileExistsAtPath:inboxFile.path],"note physically moved from Inbox to Clienti/ClienteA/_notes (first mapped tag)");
+
+    /* Local override shadows shared route for same tag */
+    NSURL *overrideDir=[base URLByAppendingPathComponent:@"OverrideLocal" isDirectory:YES];
+    require([store assignTag:@"cliente-a" toFolderURL:overrideDir outOrigin:&assignedOrigin error:&error] && assignedOrigin==JNRouteOriginLocal,"assign local override for #cliente-a");
+    note=[store.records filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"identifier == %@",note.identifier]].firstObject;
+    require(note!=nil,"note still indexed after adding local override");
+    require([store save:note text:rich(@"Spostata su override") error:&error],"save triggers move to local override");
+    NSURL *overrideFile=[overrideDir URLByAppendingPathComponent:note.filename];
+    require([fm fileExistsAtPath:overrideFile.path] && ![fm fileExistsAtPath:clientAFile.path],"local_routes overrides routes.json");
+
+    /* Reorder tags: #personale first moves note to Note/Personale */
+    note.tags=@"personale;cliente-a";
+    require([store save:note text:rich(@"Spostata su personale") error:&error],"save after reordering tags");
+    NSURL *personalFile=[personalDir URLByAppendingPathComponent:note.filename];
+    require([fm fileExistsAtPath:personalFile.path] && ![fm fileExistsAtPath:overrideFile.path],"note moved to first mapped tag #personale");
+
+    /* Removing local override restores shared route for #cliente-a */
+    require([store removeRouteForTag:@"cliente-a" origin:JNRouteOriginLocal error:&error],"remove local override");
+    note=[store.records filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"identifier == %@",note.identifier]].firstObject;
+    require(note!=nil,"note remains indexed after removing local override");
+    note.tags=@"cliente-a;personale";
+    require([store save:note text:rich(@"Torna su shared cliente-a") error:&error],"save after removing local override moves to shared #cliente-a");
+    require([fm fileExistsAtPath:clientAFile.path] && ![fm fileExistsAtPath:personalFile.path],"shared route restored after local override removal");
+
+    /* Removing mapped tags moves note back to Inbox */
+    note.tags=@"senza-rotta";
+    require([store save:note text:rich(@"Torna in Inbox") error:&error],"save after removing mapped tags");
+    require([fm fileExistsAtPath:[inboxDir URLByAppendingPathComponent:note.filename].path] && ![fm fileExistsAtPath:clientAFile.path],"unmapped note moves back to Inbox");
+
+    /* Filename collision protection on move */
+    NSURL *existingInClientA=[clientADir URLByAppendingPathComponent:@"shared-name.md"];
+    require(JNWrite([@"---\nid: other-note\ntitle: Esistente\ntags: [cliente-a]\n---\n\nOriginale\n" dataUsingEncoding:NSUTF8StringEncoding],existingInClientA,&error),"write existing file in ClienteA");
+    NSURL *externalInbox=[inboxDir URLByAppendingPathComponent:@"shared-name.md"];
+    require(JNWrite([@"# Esterna inbox\nCorpo esterno\n" dataUsingEncoding:NSUTF8StringEncoding],externalInbox,&error),"write colliding external file in Inbox");
+    require([store reload:&error],"reload detects both notes");
+    JNRecord *movingExt=nil;
+    for(JNRecord *r in store.records) if([r.folderURL.lastPathComponent isEqual:@"Inbox"] && [r.filename isEqual:@"shared-name.md"]) movingExt=r;
+    require(movingExt!=nil,"locate Inbox external note");
+    NSAttributedString *extBody=[store read:movingExt error:&error];
+    movingExt.tags=@"cliente-a";
+    require([store save:movingExt text:extBody error:&error],"save colliding move");
+    require(![movingExt.filename isEqual:@"shared-name.md"] && [fm fileExistsAtPath:existingInClientA.path] && [fm fileExistsAtPath:[clientADir URLByAppendingPathComponent:movingExt.filename].path],"collision resolved safely without overwriting existing note");
+
+    /* External .md without frontmatter in routed folder infers route tag and stays in folder on save */
+    NSURL *extClientFile=[clientADir URLByAppendingPathComponent:@"ai-brief.md"];
+    require(JNWrite([@"# Brief AI\nAnalisi progetto\n" dataUsingEncoding:NSUTF8StringEncoding],extClientFile,&error),"write external .md without frontmatter in routed folder");
+    require([store reload:&error],"reload indexes external .md in routed folder");
+    JNRecord *aiRec=nil;
+    for(JNRecord *r in store.records) if([r.filename isEqual:@"ai-brief.md"]) aiRec=r;
+    require(aiRec!=nil && [aiRec.tags isEqual:@"cliente-a"] && aiRec.routeOrigin==JNRouteOriginShared,"external .md in routed folder infers tag #cliente-a");
+    NSAttributedString *aiBody=[store read:aiRec error:&error];
+    require([store save:aiRec text:aiBody error:&error],"save external .md writes inferred tag into frontmatter");
+    require([fm fileExistsAtPath:extClientFile.path],"external .md remains in routed folder after save");
+
+    /* Window state saved in local_config.json with x, y, w, h, open, extras and without palette/color */
+    note=[store.records filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"identifier == %@",note.identifier]].firstObject;
+    note.settings[@"mac_x"]=@"120"; note.settings[@"mac_y"]=@"80"; note.settings[@"mac_width"]=@"360"; note.settings[@"mac_height"]=@"420";
+    note.settings[@"open"]=@"1"; note.settings[@"scroll"]=@"1"; note.settings[@"palette"]=@"2"; note.settings[@"color"]=@"3";
+    require([store saveMetadata:&error],"save window_state into local_config.json");
+    localJSON=[NSString stringWithContentsOfURL:cfg1 encoding:NSUTF8StringEncoding error:&error];
+    require([localJSON containsString:@"\"window_state\""] && [localJSON containsString:@"\"open\": true"] && [localJSON containsString:@"\"w\": 360"],"local_config.json serializes window_state");
+    require(![localJSON containsString:@"\"palette\""],"palette/color stay in YAML frontmatter, not local_config.json");
+
+    /* Second device onboarding: fresh profile detects routes.json and loads all shared notes */
+    store=nil;
+    NSURL *cfg2=[profileMac2 URLByAppendingPathComponent:@"local_config.json"];
+    NSURL *fallback2=[profileMac2 URLByAppendingPathComponent:@"notes" isDirectory:YES];
+    JNStore *store2=[[JNStore alloc] initWithLocalConfigURL:cfg2 fallbackDirectory:fallback2 error:&error];
+    require(store2!=nil,"init second device store");
+    BOOL detected2=NO;
+    require([store2 setSyncRoot:syncRoot detectedExistingRoutes:&detected2 error:&error] && detected2,"second device detects existing routes.json");
+    require(store2.records.count>=4 && store2.folders.count>=3,"second device loads all shared folders and notes immediately");
+
+    store2=nil;
+    require([fm removeItemAtURL:base error:&error],"remove M4 routing test base directory");
+}
+
+int main(void) { @autoreleasepool {
         [NSApplication sharedApplication];
         emptyArchives();
         brandingProfiles();
         markdownBridgeChecks();
+        routingAndDualConfigChecks();
         NSURL *root=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:[@"Jotilla-tests-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
         NSError *error=nil;
         JNStore *store=[[JNStore alloc] initWithDirectory:root error:&error];
@@ -149,8 +279,8 @@ int main(void) {
         require([loaded.string isEqual:@"external replacement"],"reload reads external .md content");
         note.title=@"";
         require([store save:note text:rich(@"safe replacement") error:&error],"save after explicit reload");
-        NSURL *stateURL=[root URLByAppendingPathComponent:@".jotilla-state.json"];
-        require(JNWrite([@"{\"app\":{\"external\":\"1\"},\"notes\":{}}" dataUsingEncoding:NSUTF8StringEncoding],stateURL,&error),"simulate external state JSON");
+        NSURL *stateURL=[root URLByAppendingPathComponent:@"local_config.json"];
+        require(JNWrite([@"{\"sync_root\":null,\"local_routes\":{},\"window_state\":{},\"app_state\":{\"external\":\"1\"}}" dataUsingEncoding:NSUTF8StringEncoding],stateURL,&error),"simulate external state JSON");
         require(![store saveMetadata:&error],"state conflict does not overwrite outside changes"); error=nil;
         require([store reload:&error],"recover by reloading external state JSON");
         require([store.preferences[@"external"] isEqual:@"1"],"external key remains intact");
@@ -192,7 +322,7 @@ int main(void) {
 
         NSURL *moved=[root.URLByDeletingLastPathComponent URLByAppendingPathComponent:[@"Jotilla-moved-" stringByAppendingString:NSUUID.UUID.UUIDString]];
         JNStore *copy=[store copyToDirectory:moved error:&error]; require(copy!=nil,"copy archive into locked empty folder");
-        require([NSFileManager.defaultManager contentsEqualAtPath:stateURL.path andPath:[moved URLByAppendingPathComponent:@".jotilla-state.json"].path],"migration preserves state JSON bytes");
+        require([NSFileManager.defaultManager contentsEqualAtPath:stateURL.path andPath:[moved URLByAppendingPathComponent:@"local_config.json"].path],"migration preserves local_config.json bytes");
         require([NSFileManager.defaultManager contentsEqualAtPath:smallSearch.path andPath:[moved URLByAppendingPathComponent:@"small-search.md"].path],"migration preserves .md bytes");
         require([store copyToDirectory:[root URLByAppendingPathComponent:@"child"] error:&error]==nil,"migration rejects nested destination"); error=nil;
         require([store copyToDirectory:root.URLByDeletingLastPathComponent error:&error]==nil,"migration rejects parent destination"); error=nil;

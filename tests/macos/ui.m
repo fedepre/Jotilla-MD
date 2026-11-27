@@ -1,4 +1,5 @@
 #import "../../src/macos/App.h"
+#import "../../src/macos/Settings.h"
 #import "../../src/macos/Palette.h"
 #import "../../src/macos/Calendar.h"
 #import "../../src/macos/MarkdownBridge.h"
@@ -101,10 +102,10 @@ static void denseBrowserChecks(void) {
         NSString *identifier=[NSString stringWithFormat:@"20260101-120000-%04lx",(unsigned long)i];
         NSString *md=[NSString stringWithFormat:@"---\nid: %@\ntags: [work]\n---\n\nA realistic note preview\nWith another line.\n",identifier];
         check([md writeToURL:[root URLByAppendingPathComponent:[identifier stringByAppendingPathExtension:@"md"]] atomically:NO encoding:NSUTF8StringEncoding error:NULL],"write dense-grid .md fixture");
-        notesState[identifier]=@{@"open":@"0"};
+        notesState[identifier]=@{@"open":@NO};
     }
-    NSData *state=[NSJSONSerialization dataWithJSONObject:@{@"app":@{},@"notes":notesState} options:0 error:NULL];
-    [state writeToURL:[root URLByAppendingPathComponent:@".jotilla-state.json"] atomically:NO];
+    NSData *state=[NSJSONSerialization dataWithJSONObject:@{@"sync_root":NSNull.null,@"local_routes":@{},@"window_state":notesState} options:0 error:NULL];
+    [state writeToURL:[root URLByAppendingPathComponent:@"local_config.json"] atomically:NO];
     NSError *error=nil; JNApp *app=[JNApp new]; app.store=[[JNStore alloc] initWithDirectory:root error:&error];
     check(app.store.records.count==300,"dense browser loads 300 notes"); [app browse:nil]; pump(0.1);
     JNBrowser *browser=[app valueForKey:@"browser"]; NSCollectionView *cards=[browser valueForKey:@"cards"];
@@ -293,6 +294,88 @@ static void markdownEditorChecks(void) {
     [browser.window orderOut:nil];
     [NSFileManager.defaultManager removeItemAtURL:root error:NULL];
 }
+static void routingAndSettingsUIChecks(void) {
+    NSURL *base=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+    NSURL *profile=[base URLByAppendingPathComponent:@"profile" isDirectory:YES];
+    NSURL *syncRoot=[base URLByAppendingPathComponent:@"CloudSync" isDirectory:YES];
+    NSURL *clientDir=[syncRoot URLByAppendingPathComponent:@"Clienti/Acme" isDirectory:YES];
+    NSURL *localDir=[base URLByAppendingPathComponent:@"LocalDrafts" isDirectory:YES];
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSError *error=nil;
+    [fm createDirectoryAtURL:profile withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fm createDirectoryAtURL:syncRoot withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fm createDirectoryAtURL:clientDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fm createDirectoryAtURL:localDir withIntermediateDirectories:YES attributes:nil error:NULL];
+
+    JNApp *app=[JNApp new];
+    app.store=[[JNStore alloc] initWithLocalConfigURL:[profile URLByAppendingPathComponent:@"local_config.json"]
+                                    fallbackDirectory:[profile URLByAppendingPathComponent:@"notes" isDirectory:YES]
+                                                error:&error];
+    check(app.store!=nil,"isolated M4 UI store");
+    [app installMenu];
+    check([app applySyncRoot:syncRoot error:&error],"configure sync_root via app");
+
+    [app showSettings:nil];
+    JNSettings *settings=[app valueForKey:@"settings"];
+    check(settings.window.visible && [settings.syncRootLabel.stringValue containsString:syncRoot.lastPathComponent],"settings window displays sync_root");
+
+    /* Assign cloud route inside sync_root (no alert) */
+    check([settings assignTag:@"acme" toFolderURL:clientDir],"assign cloud route inside sync_root");
+    check(app.store.configuredRoutes.count==1 && app.store.configuredRoutes.firstObject.origin==JNRouteOriginShared,"cloud route recorded in routes.json");
+
+    /* Assign local route outside sync_root: Cancel first, then Confirm */
+    answerAlert(@"Cancel",nil);
+    check(![settings assignTag:@"bozze" toFolderURL:localDir],"cancelling outside sync_root alert skips route creation");
+    check(app.store.configuredRoutes.count==1,"cancelled local route not added");
+    answerAlert(@"Use Local Folder",nil);
+    check([settings assignTag:@"bozze" toFolderURL:localDir],"confirming outside sync_root adds local route");
+    check(app.store.configuredRoutes.count==2,"routes table has both shared and local routes");
+    check([settings.routesTable numberOfRows]==2,"routes table reflects both routes");
+
+    /* Create note in Inbox, then tag with #acme via Cmd+T -> physically moves and filters in Folders mode */
+    [app newNote:nil];
+    JNNote *note=app.notes.allValues.firstObject;
+    [note.editor insertText:@"Contratto Acme" replacementRange:NSMakeRange(0,0)];
+    check([note flush:&error],"save note to Inbox");
+    NSURL *inboxFile=[[syncRoot URLByAppendingPathComponent:@"Jotilla/Inbox" isDirectory:YES] URLByAppendingPathComponent:note.record.filename];
+    check([fm fileExistsAtPath:inboxFile.path],"new note created in Inbox");
+
+    answerAlert(@"Save",^(NSWindow *w){ NSTokenField *field=(NSTokenField *)findView(w.contentView,NSTokenField.class); field.objectValue=@[@"acme"]; });
+    [note showAtPointer:NO activate:YES];
+    check([NSApp.mainMenu performKeyEquivalent:key(note.window,@"t",17,NSEventModifierFlagCommand)],"Cmd+T updates tags and routes note");
+    NSURL *movedFile=[clientDir URLByAppendingPathComponent:note.record.filename];
+    check([fm fileExistsAtPath:movedFile.path] && ![fm fileExistsAtPath:inboxFile.path],"Cmd+T tag change physically moves .md to Clienti/Acme");
+
+    /* Unified Explorer Folders sidebar filter + search composition */
+    [app browse:nil];
+    JNBrowser *browser=[app valueForKey:@"browser"];
+    NSSegmentedControl *modes=[browser valueForKey:@"modes"];
+    check(modes.segmentCount==3,"explorer has Dates, Tags, Folders segments");
+    modes.selectedSegment=2;
+    [browser sidebarMode:modes];
+    pump(0.05);
+    NSArray *sidebarItems=[browser valueForKey:@"sidebarItems"];
+    check(sidebarItems.count>=4,"Folders sidebar lists All folders + Inbox + Acme + LocalDrafts");
+    NSUInteger acmeRow=[sidebarItems indexOfObjectPassingTest:^BOOL(NSDictionary *item,NSUInteger idx,BOOL *stop){ (void)idx;(void)stop;return [item[@"name"] containsString:@"#acme"]; }];
+    check(acmeRow!=NSNotFound,"#acme folder appears in Folders sidebar");
+    NSTableView *sidebar=[browser valueForKey:@"sidebar"];
+    [sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:acmeRow] byExtendingSelection:NO];
+    pump(0.05);
+    check([[browser valueForKey:@"results"] count]==1,"filtering by #acme folder shows moved note");
+    NSSearchField *search=[browser valueForKey:@"search"];
+    search.stringValue=@"Contratto";
+    [browser refresh];
+    pump(0.15);
+    check([[browser valueForKey:@"results"] count]==1,"folder filter composes with full-text search");
+    search.stringValue=@"";
+    [browser refresh];
+
+    [settings.window orderOut:nil];
+    for(JNNote *n in app.notes.allValues) [n detach];
+    [browser.window orderOut:nil];
+    [fm removeItemAtURL:base error:NULL];
+}
+
 static void profile(void) {
     NSURL *root=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
     [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -302,10 +385,10 @@ static void profile(void) {
         NSString *body=[NSString stringWithFormat:@"---\nid: %@\ntitle: Note %lu\ntags: [%@]\ncolor: %@\n---\n\n%@ — café 🌿\n",
                         identifier,(unsigned long)i,i%5==0?@"work":@"personal",JNColorNameForPalette(0,(NSInteger)(i%6)),i%1000==0?@"Needle":@"Ordinary note"];
         [body writeToURL:[root URLByAppendingPathComponent:[identifier stringByAppendingPathExtension:@"md"]] atomically:NO encoding:NSUTF8StringEncoding error:NULL];
-        notesState[identifier]=@{@"open":@"0"};
+        notesState[identifier]=@{@"open":@NO};
     } }
-    NSData *state=[NSJSONSerialization dataWithJSONObject:@{@"app":@{},@"notes":notesState} options:0 error:NULL];
-    [state writeToURL:[root URLByAppendingPathComponent:@".jotilla-state.json"] atomically:NO];
+    NSData *state=[NSJSONSerialization dataWithJSONObject:@{@"sync_root":NSNull.null,@"local_routes":@{},@"window_state":notesState} options:0 error:NULL];
+    [state writeToURL:[root URLByAppendingPathComponent:@"local_config.json"] atomically:NO];
     CFAbsoluteTime started=CFAbsoluteTimeGetCurrent(); NSError *error=nil; JNApp *app=[JNApp new]; app.store=[[JNStore alloc] initWithDirectory:root error:&error];
     check(app.store.records.count==10000,"benchmark loads 10,000 metadata records"); double load=(CFAbsoluteTimeGetCurrent()-started)*1000;
     started=CFAbsoluteTimeGetCurrent(); [app browse:nil]; pump(0.25); JNBrowser *browser=[app valueForKey:@"browser"];
@@ -320,7 +403,7 @@ static void profile(void) {
     double full=(CFAbsoluteTimeGetCurrent()-started)*1000;
     search.stringValue=@""; [browser refresh]; JNRecord *record=app.store.records.firstObject; [app openRecord:record activate:NO]; JNNote *note=app.notes[record.identifier];
     [note.editor insertText:@" first edit" replacementRange:NSMakeRange(note.editor.string.length,0)]; check([note flush:&error],"benchmark initializes native geometry"); pump(0.05);
-    NSUInteger generation=[[browser valueForKey:@"generation"] unsignedIntegerValue]; NSURL *metadata=[root URLByAppendingPathComponent:@".jotilla-state.json"]; struct stat before,after; stat(metadata.fileSystemRepresentation,&before);
+    NSUInteger generation=[[browser valueForKey:@"generation"] unsignedIntegerValue]; NSURL *metadata=[root URLByAppendingPathComponent:@"local_config.json"]; struct stat before,after; stat(metadata.fileSystemRepresentation,&before);
     started=CFAbsoluteTimeGetCurrent(); [note.editor insertText:@" second edit" replacementRange:NSMakeRange(note.editor.string.length,0)]; check([note flush:&error],"benchmark saves a text edit"); double edit=(CFAbsoluteTimeGetCurrent()-started)*1000; stat(metadata.fileSystemRepresentation,&after);
     check(before.st_ino==after.st_ino && before.st_mtimespec.tv_nsec==after.st_mtimespec.tv_nsec,"body edit does not rewrite state JSON");
     check(generation==[[browser valueForKey:@"generation"] unsignedIntegerValue],"body edit updates one card without rebuilding search snapshot"); [note detach];
@@ -509,6 +592,7 @@ int main(void) { @autoreleasepool {
     denseBrowserChecks();
     scrollingAndRecallChecks();
     markdownEditorChecks();
+    routingAndSettingsUIChecks();
     if(getenv("JOTILLA_PROFILE")) profile();
     printf("PASS: %u native UI checks.\n",checks);
 } return 0; }

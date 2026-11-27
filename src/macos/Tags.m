@@ -17,6 +17,7 @@
 NSString *JNEditTags(JNRecord *record,JNStore *store) {
     __attribute__((objc_precise_lifetime)) JNTagEditor *editor=[JNTagEditor new];
     NSMutableSet *catalog=[NSMutableSet set]; for(JNRecord *r in store.records) if(r.tags.length) [catalog addObjectsFromArray:[r.tags componentsSeparatedByString:@";"]];
+    for(JNFolderInfo *folder in store.configuredRoutes) if(folder.routeTag.length) [catalog addObject:folder.routeTag];
     editor.catalog=[catalog.allObjects sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
     NSAlert *alert=[NSAlert new]; alert.messageText=@"Tags"; alert.informativeText=@"Separate tags with semicolons. Start typing to reuse an existing tag.";
     [alert addButtonWithTitle:@"Save"]; [alert addButtonWithTitle:@"Cancel"];
