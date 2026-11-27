@@ -3,7 +3,7 @@
 #include "../date.h"
 
 NS_ASSUME_NONNULL_BEGIN
-@class JNApp, JNBrowser, JNSettings;
+@class JNApp, JNBrowser, JNSettings, JNWatcher;
 FOUNDATION_EXPORT NSColor *JNColor(COLORREF color);
 FOUNDATION_EXPORT void JNError(NSError * _Nullable error);
 FOUNDATION_EXPORT void JNActivate(void);
@@ -18,9 +18,17 @@ FOUNDATION_EXPORT NSRect JNConstrainFrame(NSRect frame, NSRect visible);
 @property(nonatomic, weak) JNApp *app;
 @property(nonatomic, readonly) BOOL scrolling;
 @property(nonatomic, readonly) BOOL collapsed;
+@property(nonatomic, readonly) BOOL dirty;
+@property(nonatomic, readonly) BOOL externalConflict;
+@property(nonatomic, readonly) BOOL externalDeleted;
 - (void)toggleScrolling:(nullable id)sender;
 - (nullable instancetype)initWithRecord:(JNRecord *)record app:(JNApp *)app fresh:(BOOL)fresh error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)flush:(NSError * _Nullable * _Nullable)error;
+- (BOOL)reloadFromStore:(NSError * _Nullable * _Nullable)error;
+- (void)notifyExternalConflictDeleted:(BOOL)deleted;
+- (void)resolveConflictReload:(nullable id)sender;
+- (void)resolveConflictKeep:(nullable id)sender;
+- (void)resolveConflictClose:(nullable id)sender;
 - (void)showAtPointer:(BOOL)pointer activate:(BOOL)activate;
 - (void)fold:(nullable id)sender;
 - (void)tags:(nullable id)sender;
@@ -52,6 +60,7 @@ FOUNDATION_EXPORT NSRect JNConstrainFrame(NSRect frame, NSRect visible);
 
 @interface JNApp : NSObject <NSApplicationDelegate>
 @property(nonatomic, strong) JNStore *store;
+@property(nonatomic, strong, readonly, nullable) JNWatcher *watcher;
 @property(nonatomic, strong, readonly) NSMutableDictionary<NSString *, JNNote *> *notes;
 @property(nonatomic) BOOL portable;
 @property(nonatomic) BOOL startup;
@@ -70,6 +79,7 @@ FOUNDATION_EXPORT NSRect JNConstrainFrame(NSRect frame, NSRect visible);
 - (BOOL)applySyncRoot:(nullable NSURL *)syncRootURL error:(NSError * _Nullable * _Nullable)error;
 - (void)didUpdateRoutes;
 - (void)reload:(nullable id)sender;
+- (void)handleExternalFileChanges:(nullable NSSet<NSString *> *)changedPaths;
 - (BOOL)flush:(NSError * _Nullable * _Nullable)error;
 - (void)openRecord:(JNRecord *)record activate:(BOOL)activate;
 - (void)changed;

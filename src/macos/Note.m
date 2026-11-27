@@ -48,6 +48,16 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
 - (void)drawRect:(NSRect)dirty { (void)dirty; [NSColor.blackColor setStroke]; NSBezierPath *p=[NSBezierPath bezierPathWithRect:NSInsetRect(self.bounds,0.5,0.5)]; p.lineWidth=1; if(self.bounds.size.height>32) { [p moveToPoint:NSMakePoint(1,self.bounds.size.height-32.5)]; [p lineToPoint:NSMakePoint(self.bounds.size.width-1,self.bounds.size.height-32.5)]; } [p stroke]; }
 @end
+@interface JNConflictBar : NSView @end
+@implementation JNConflictBar
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    [JNColor(RGB(247, 224, 178)) setFill];
+    NSRectFill(NSIntersectionRect(dirty, self.bounds));
+    [NSColor.blackColor setFill];
+    NSRectFill(NSMakeRect(0, self.bounds.size.height - 1, self.bounds.size.width, 1));
+}
+@end
 @interface JNBarButton : NSButton
 @property(nonatomic) BOOL hovered, folded, assigned;
 @property(nonatomic, strong) NSColor *ink;
@@ -177,11 +187,19 @@ static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger 
     return NO;
 }
 
+static const NSTimeInterval kSaveDebounceInterval = 0.75;
+static const CGFloat kConflictBarHeight = 28.0;
+
 @implementation JNNote {
     JNBar *_bar;
+    JNBorder *_border;
+    JNConflictBar *_conflictBar;
+    NSTextField *_conflictLabel;
+    NSButton *_conflictPrimaryButton, *_conflictSecondaryButton;
     NSScrollView *_scroll;
     NSTimer *_saveTimer;
     BOOL _dirty, _layoutDirty, _ready, _collapsed, _transforming;
+    BOOL _externalConflict, _externalDeleted;
     CGFloat _expandedHeight;
     NSInteger _palette, _color;
     BOOL _saveFailed, _scrolling;
@@ -193,6 +211,9 @@ static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger 
 }
 - (BOOL)scrolling { return _scrolling; }
 - (BOOL)collapsed { return _collapsed; }
+- (BOOL)dirty { return _dirty; }
+- (BOOL)externalConflict { return _externalConflict; }
+- (BOOL)externalDeleted { return _externalDeleted; }
 
 - (NSColor *)currentInk {
     return JNColor(palette_ink((int)_palette, (int)_color));
@@ -233,6 +254,25 @@ static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger 
         [button setAccessibilityLabel:button.toolTip]; [_bar addSubview:button];
         if(i==0) _dateButton=button; if(i==1) _foldButton=button;
     }
+    _conflictBar = [[JNConflictBar alloc] initWithFrame:NSMakeRect(1, height - 32 - kConflictBarHeight, width - 2, kConflictBarHeight)];
+    _conflictBar.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    _conflictBar.hidden = YES;
+    _conflictLabel = [NSTextField labelWithString:@"Changed externally"];
+    _conflictLabel.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
+    _conflictLabel.textColor = NSColor.blackColor;
+    _conflictLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [_conflictBar addSubview:_conflictLabel];
+    _conflictPrimaryButton = [NSButton buttonWithTitle:@"Reload" target:self action:@selector(resolveConflictReload:)];
+    _conflictPrimaryButton.controlSize = NSControlSizeMini;
+    _conflictPrimaryButton.bezelStyle = NSBezelStyleRounded;
+    _conflictPrimaryButton.font = [NSFont systemFontOfSize:11];
+    [_conflictBar addSubview:_conflictPrimaryButton];
+    _conflictSecondaryButton = [NSButton buttonWithTitle:@"Keep" target:self action:@selector(resolveConflictKeep:)];
+    _conflictSecondaryButton.controlSize = NSControlSizeMini;
+    _conflictSecondaryButton.bezelStyle = NSBezelStyleRounded;
+    _conflictSecondaryButton.font = [NSFont systemFontOfSize:11];
+    [_conflictBar addSubview:_conflictSecondaryButton];
+    [panel.contentView addSubview:_conflictBar];
     _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(1,1,width-2,height-33)];
     _scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable; _scroll.hasVerticalScroller = NO;
     JNText *editor = [[JNText alloc] initWithFrame:_scroll.contentView.bounds]; editor.note = self;
@@ -254,7 +294,8 @@ static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger 
     if (!text.length) {
         editor.typingAttributes = JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, [self currentInk]);
     }
-    JNBorder *border=[[JNBorder alloc] initWithFrame:panel.contentView.bounds]; border.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable; [panel.contentView addSubview:border];
+    _border=[[JNBorder alloc] initWithFrame:panel.contentView.bounds]; _border.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable; [panel.contentView addSubview:_border];
+    [self layoutContentViews];
     [self applyTheme]; [editor.undoManager removeAllActions];
     NSRect visible = (NSScreen.mainScreen ?: NSScreen.screens.firstObject).visibleFrame;
     for (NSScreen *screen in NSScreen.screens) if (NSIntersectsRect(NSMakeRect(frame.origin.x,NSMaxY(frame)-32,width,32),screen.visibleFrame)) { visible = screen.visibleFrame; break; }
@@ -276,6 +317,25 @@ static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger 
     [_editor.undoManager removeAllActions]; _editor.delegate = nil; self.window.delegate = nil;
     [self.window orderOut:nil];
 }
+- (void)layoutContentViews {
+    NSView *content = self.window.contentView;
+    if (!content) return;
+    CGFloat w = content.bounds.size.width;
+    CGFloat h = content.bounds.size.height;
+    if (_externalConflict && !_collapsed && h > 33 + kConflictBarHeight) {
+        CGFloat cw = MAX(0, w - 2);
+        _conflictBar.hidden = NO;
+        _conflictBar.frame = NSMakeRect(1, h - 32 - kConflictBarHeight, cw, kConflictBarHeight);
+        CGFloat secW = 54, priW = 58;
+        _conflictSecondaryButton.frame = NSMakeRect(MAX(0, cw - 6 - secW), 4, secW, 20);
+        _conflictPrimaryButton.frame = NSMakeRect(MAX(0, cw - 6 - secW - 4 - priW), 4, priW, 20);
+        _conflictLabel.frame = NSMakeRect(8, 6, MAX(20, cw - 6 - secW - 4 - priW - 12), 16);
+        _scroll.frame = NSMakeRect(1, 1, cw, MAX(20, h - 33 - kConflictBarHeight));
+    } else {
+        _conflictBar.hidden = YES;
+        _scroll.frame = NSMakeRect(1, 1, MAX(0, w - 2), MAX(20, h - 33));
+    }
+}
 - (void)applyTheme {
     NSColor *paper = JNColor(PALETTES[_palette][_color]), *ink = [self currentInk];
     self.window.backgroundColor = paper; _editor.backgroundColor = paper; _scroll.backgroundColor = paper;
@@ -289,20 +349,24 @@ static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger 
     if (!typing[JNInlineStyleAttributeName]) typing[JNInlineStyleAttributeName] = @(MD_STYLE_NONE);
     if (!typing[NSFontAttributeName]) typing[NSFontAttributeName] = JNMarkdownFont(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE);
     _editor.typingAttributes = typing;
-    _bar.paper = JNColor(_saveFailed ? RGB(235,161,151) : palette_bar(PALETTES[_palette][_color]));
-    _bar.ink = _saveFailed ? NSColor.blackColor : JNColor(palette_bar_ink((int)_palette,(int)_color));
+    BOOL conflictHeader = _externalConflict && _collapsed;
+    _bar.paper = conflictHeader ? JNColor(RGB(247, 224, 178)) : JNColor(_saveFailed ? RGB(235,161,151) : palette_bar(PALETTES[_palette][_color]));
+    _bar.ink = (conflictHeader || _saveFailed) ? NSColor.blackColor : JNColor(palette_bar_ink((int)_palette,(int)_color));
     _record.settings[@"palette"]=@(_palette).stringValue; _record.settings[@"color"]=@(_color).stringValue;
     NSString *caption = _record.displayTitle.length ? _record.displayTitle : _record.title;
     self.window.title = caption.length ? caption : @"Jotilla";
-    _bar.caption = _saveFailed ? @"Save failed — retry from menu" : caption; _bar.needsDisplay = YES;
+    _bar.caption = conflictHeader ? (_externalDeleted ? @"Removed externally" : @"Changed externally") : (_saveFailed ? @"Save failed — retry from menu" : caption);
+    _bar.needsDisplay = YES;
     for (JNBarButton *button in _bar.subviews) { button.ink=_bar.ink; button.needsDisplay=YES; }
     _foldButton.folded=_collapsed; _dateButton.assigned=_record.day!=0;
     _dateButton.toolTip=_record.day ? [NSString stringWithFormat:@"%04lu-%02lu-%02lu — change day",(unsigned long)(_record.day/10000),(unsigned long)(_record.day/100%100),(unsigned long)(_record.day%100)] : @"Assign a day";
 }
 - (void)schedule {
     [_saveTimer invalidate];
+    _saveTimer = nil;
+    if (_externalConflict) return;
     __weak JNNote *weakSelf = self;
-    _saveTimer = [NSTimer scheduledTimerWithTimeInterval:0.4 repeats:NO block:^(NSTimer *timer) {
+    _saveTimer = [NSTimer scheduledTimerWithTimeInterval:kSaveDebounceInterval repeats:NO block:^(NSTimer *timer) {
         (void)timer; NSError *error = nil; JNNote *note = weakSelf;
         if (note && ![note flush:&error]) { note->_bar.caption = @"Save failed — retry from menu"; note->_bar.needsDisplay = YES; JNError(error); }
     }];
@@ -379,14 +443,12 @@ static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger 
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)notification { (void)notification; if (_ready) [self.app rememberNote:self]; }
-- (void)windowDidResignKey:(NSNotification *)notification { (void)notification; if(_ready) { NSError *error=nil; if(![self flush:&error]) JNError(error); } }
+- (void)windowDidResignKey:(NSNotification *)notification { (void)notification; if(_ready && !_externalConflict) { NSError *error=nil; if(![self flush:&error]) JNError(error); } }
 - (void)windowDidChangeScreen:(NSNotification *)notification { (void)notification; [_picker close]; }
-- (void)windowDidResize:(NSNotification *)notification { (void)notification; [self geometryChanged]; }
+- (void)windowDidResize:(NSNotification *)notification { (void)notification; [self layoutContentViews]; [self geometryChanged]; }
 - (void)windowDidMove:(NSNotification *)notification { (void)notification; [self geometryChanged]; }
 - (void)geometryChanged { if (_ready) { _layoutDirty = YES; [self schedule]; } }
-- (BOOL)flush:(NSError **)error {
-    [_saveTimer invalidate]; _saveTimer = nil;
-    if (!_dirty && !_layoutDirty) return YES;
+- (void)populateSettingsFromWindow {
     NSRect frame = self.window.frame;
     if (!_collapsed) _expandedHeight = frame.size.height;
     NSMutableDictionary *s = _record.settings;
@@ -396,12 +458,131 @@ static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger 
     s[@"palette"] = @(_palette).stringValue; s[@"color"] = @(_color).stringValue;
     s[@"scroll"] = _scrolling ? @"1" : @"0";
     s[@"opacity"] = @((int)round(self.window.alphaValue*100)).stringValue;
+}
+- (BOOL)flush:(NSError **)error {
+    [_saveTimer invalidate]; _saveTimer = nil;
+    if (_externalConflict) {
+        if (error) {
+            *error = [NSError errorWithDomain:@"Jotilla" code:1 userInfo:@{NSLocalizedDescriptionKey:@"This note changed outside Jotilla. Use Reload or Keep in the note banner to resolve the conflict."}];
+        }
+        return NO;
+    }
+    if (!_dirty && !_layoutDirty) return YES;
+    [self populateSettingsFromWindow];
     BOOL exists = [NSFileManager.defaultManager fileExistsAtPath:[self.app.store URLForRecord:_record].path];
     BOOL ok = _dirty ? [self.app.store save:_record text:_editor.textStorage error:error] : !exists || [self.app.store saveMetadata:error];
     _saveFailed=!ok;
     if(!ok) [self applyTheme];
     if (ok) { BOOL changed = _dirty; _dirty = _layoutDirty = NO; [self applyTheme]; if (changed) [self.app changedRecord:_record]; }
     return ok;
+}
+- (BOOL)reloadFromStore:(NSError **)error {
+    NSAttributedString *text = [self.app.store reloadRecord:_record error:error];
+    if (!text) return NO;
+
+    NSRange savedSel = _editor.selectedRange;
+    NSPoint savedScroll = _scroll.contentView.bounds.origin;
+
+    _palette = bounded(_record.settings[@"palette"], 0, 0, PALETTE_COUNT - 1);
+    _color = bounded(_record.settings[@"color"], 0, 0, PALETTE_SIZES[_palette] - 1);
+
+    _ready = NO;
+    [_saveTimer invalidate]; _saveTimer = nil;
+    [_editor.textStorage setAttributedString:text];
+    _measureText = nil;
+    [_editor.undoManager removeAllActions];
+
+    NSUInteger clampedLoc = MIN(savedSel.location, _editor.string.length);
+    _editor.selectedRange = NSMakeRange(clampedLoc, 0);
+    if (!_editor.string.length) {
+        _editor.typingAttributes = JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, [self currentInk]);
+    } else {
+        NSUInteger attrIdx = clampedLoc > 0 ? clampedLoc - 1 : 0;
+        NSDictionary *attrs = [_editor.textStorage attributesAtIndex:attrIdx effectiveRange:NULL];
+        if (attrs.count) _editor.typingAttributes = attrs;
+    }
+
+    _dirty = NO;
+    _layoutDirty = NO;
+    _saveFailed = NO;
+    _externalConflict = NO;
+    _externalDeleted = NO;
+    _ready = YES;
+
+    [self layoutContentViews];
+    [self applyTheme];
+
+    if (_scrolling) {
+        CGFloat maxY = MAX(0, _editor.bounds.size.height - _scroll.contentSize.height);
+        NSPoint target = NSMakePoint(0, MIN(savedScroll.y, maxY));
+        [_scroll.contentView scrollToPoint:target];
+        [_scroll reflectScrolledClipView:_scroll.contentView];
+    }
+    return YES;
+}
+- (void)notifyExternalConflictDeleted:(BOOL)deleted {
+    [_saveTimer invalidate];
+    _saveTimer = nil;
+    _externalConflict = YES;
+    _externalDeleted = deleted;
+    if (deleted) {
+        _conflictLabel.stringValue = @"Removed externally";
+        _conflictPrimaryButton.title = @"Keep";
+        _conflictPrimaryButton.action = @selector(resolveConflictKeep:);
+        _conflictSecondaryButton.title = @"Close";
+        _conflictSecondaryButton.action = @selector(resolveConflictClose:);
+    } else {
+        _conflictLabel.stringValue = @"Changed externally";
+        _conflictPrimaryButton.title = @"Reload";
+        _conflictPrimaryButton.action = @selector(resolveConflictReload:);
+        _conflictSecondaryButton.title = @"Keep";
+        _conflictSecondaryButton.action = @selector(resolveConflictKeep:);
+    }
+    [self layoutContentViews];
+    [self applyTheme];
+}
+- (void)resolveConflictReload:(id)sender {
+    (void)sender;
+    NSError *error = nil;
+    if (![self reloadFromStore:&error]) {
+        JNError(error);
+        return;
+    }
+    [self.app changedRecord:_record];
+}
+- (void)resolveConflictKeep:(id)sender {
+    (void)sender;
+    [_saveTimer invalidate];
+    _saveTimer = nil;
+    [self populateSettingsFromWindow];
+    NSError *error = nil;
+    BOOL ok = [self.app.store forceSave:_record text:_editor.textStorage error:&error];
+    _saveFailed = !ok;
+    if (!ok) {
+        [self applyTheme];
+        JNError(error);
+        return;
+    }
+    _dirty = NO;
+    _layoutDirty = NO;
+    _externalConflict = NO;
+    _externalDeleted = NO;
+    [self layoutContentViews];
+    [self applyTheme];
+    [self.app changedRecord:_record];
+}
+- (void)resolveConflictClose:(id)sender {
+    (void)sender;
+    [_saveTimer invalidate];
+    _saveTimer = nil;
+    _dirty = NO;
+    _layoutDirty = NO;
+    _externalConflict = NO;
+    _externalDeleted = NO;
+    [self.app.store discardConflictedDeletedRecord:_record];
+    [self detach];
+    [self.app closeNote:self];
+    [self.window close];
 }
 - (void)showAtPointer:(BOOL)pointer activate:(BOOL)activate {
     if (pointer) {
@@ -429,7 +610,7 @@ static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger 
     CGFloat height = _collapsed ? _expandedHeight : 32;
     f.origin.y += f.size.height-height; f.size.height = height; _collapsed = !_collapsed;
     _scroll.hidden = _collapsed; self.window.minSize = NSMakeSize(180,_collapsed ? 32 : 100);
-    [self.window setFrame:f display:YES]; [self applyTheme]; [self geometryChanged];
+    [self.window setFrame:f display:YES]; [self layoutContentViews]; [self applyTheme]; [self geometryChanged];
 }
 - (void)rename:(id)sender {
     (void)sender; NSString *title = JNAsk(@"Note title",_record.title);
@@ -897,7 +1078,7 @@ static BOOL lineHasCheckbox(NSString *str, NSRange lineContentRange, NSUInteger 
     [_measureLayout ensureLayoutForTextContainer:_measureContainer];
     CGFloat height=NSMaxY([_measureLayout usedRectForTextContainer:_measureContainer]);
     if(_measureLayout.extraLineFragmentTextContainer) height=MAX(height,NSMaxY(_measureLayout.extraLineFragmentRect));
-    return height+2*_editor.textContainerInset.height+33;
+    return height+2*_editor.textContainerInset.height+33+(_externalConflict ? kConflictBarHeight : 0);
 }
 - (BOOL)fitsText:(NSAttributedString *)text size:(NSSize)size {
     [self prepareMeasure]; [_measureText setAttributedString:text]; return [self measuredHeightAtWidth:size.width]<=size.height+0.5;

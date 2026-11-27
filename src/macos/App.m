@@ -1,5 +1,6 @@
 #import "App.h"
 #import "Settings.h"
+#import "Watcher.h"
 #import <Carbon/Carbon.h>
 #import <ServiceManagement/ServiceManagement.h>
 
@@ -39,16 +40,46 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     NSMenu *_tray;
     NSTimer *_trayClick;
     BOOL _recentDirty;
-
+    JNWatcher *_watcher;
 }
-@synthesize store=_store;
+@synthesize store=_store, watcher=_watcher;
 - (NSInteger)sessionPalette { return _sessionPalette; }
 - (void)setStore:(JNStore *)store {
     _recentDirty=NO;
-    _store=store; NSString *favorite=store.preferences[@"favorite_palette"];
+    _store=store;
+    if (!store) {
+        [_watcher stop];
+        return;
+    }
+    NSString *favorite=store.preferences[@"favorite_palette"];
     NSInteger p=favorite && favorite.integerValue>=0 ? favorite.integerValue : [store.preferences[@"palette"] integerValue];
     _sessionPalette=MAX(0,MIN(PALETTE_COUNT-1,p)); _shuffle=favorite && favorite.integerValue>=0;
     _nextColor=MAX(0,[store.preferences[@"next_color"] integerValue])%PALETTE_SIZES[_sessionPalette]; _colorsLeft=0;
+    if (!_watcher) {
+        __weak JNApp *weakSelf = self;
+        _watcher = [[JNWatcher alloc] initWithHandler:^(NSSet<NSString *> * _Nullable changedPaths) {
+            [weakSelf handleExternalFileChanges:changedPaths];
+        }];
+    }
+    [self updateWatcher];
+}
+- (void)dealloc {
+    [_watcher stop];
+}
+- (void)updateWatcher {
+    if (!self.store || !_watcher) {
+        [_watcher stop];
+        return;
+    }
+    NSMutableArray<NSURL *> *dirs = [NSMutableArray array];
+    for (JNFolderInfo *folder in self.store.folders) {
+        if (folder.directoryURL) [dirs addObject:folder.directoryURL];
+    }
+    if (self.store.routesFileURL) {
+        NSURL *routesDir = self.store.routesFileURL.URLByDeletingLastPathComponent;
+        if (routesDir) [dirs addObject:routesDir];
+    }
+    [_watcher watchDirectories:dirs];
 }
 - (void)usePalette:(NSInteger)palette {
     if(palette<0 || palette>=PALETTE_COUNT) return;
@@ -335,11 +366,13 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     [self restore];
     [self changed];
     [_settings refresh];
+    [self updateWatcher];
     return YES;
 }
 - (void)didUpdateRoutes {
     [_browser invalidate];
     [_settings refresh];
+    [self updateWatcher];
 }
 - (void)reload:(id)sender {
     (void)sender; NSError *error=nil;
@@ -352,7 +385,51 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     /* Close only after the new snapshot has been read successfully. */
     if (![self.store reload:&error]) { JNError(error); return; }
     for (JNNote *note in self.notes.allValues) [note detach];
-    [self.notes removeAllObjects]; [_browser invalidate]; [self restore]; [self changed];
+    [self.notes removeAllObjects]; [_browser invalidate]; [self restore]; [self changed]; [self updateWatcher];
+}
+- (void)handleExternalFileChanges:(nullable NSSet<NSString *> *)changedPaths {
+    if (_quitting || !self.store) return;
+    NSError *error = nil;
+    JNExternalChangeSet *changes = [self.store reconcileExternalChangesAtPaths:changedPaths
+                                                                 isRecordDirty:^BOOL(JNRecord *record) {
+        JNNote *note = self.notes[record.identifier];
+        return note ? note.dirty : NO;
+    } error:&error];
+    if (!changes || !changes.hasChanges) return;
+
+    if (changes.routesChanged) {
+        [self updateWatcher];
+        [_settings refresh];
+    }
+
+    for (JNRecord *rec in changes.updatedRecords) {
+        JNNote *note = self.notes[rec.identifier];
+        if (note && !note.dirty) {
+            [note reloadFromStore:NULL];
+        }
+    }
+
+    for (JNRecord *rec in changes.removedRecords) {
+        JNNote *note = self.notes[rec.identifier];
+        if (note && !note.dirty) {
+            [note detach];
+            [self.notes removeObjectForKey:rec.identifier];
+        }
+    }
+
+    for (JNRecord *rec in changes.conflictedRecords) {
+        JNNote *note = self.notes[rec.identifier];
+        if (note) {
+            BOOL deleted = [changes.deletedConflictIDs containsObject:rec.identifier];
+            [note notifyExternalConflictDeleted:deleted];
+        }
+    }
+
+    if (changes.routesChanged || changes.addedRecords.count || changes.removedRecords.count || changes.updatedRecords.count > 1) {
+        [_browser invalidate];
+    } else if (changes.updatedRecords.count == 1) {
+        [self changedRecord:changes.updatedRecords.firstObject];
+    }
 }
 - (void)screenChanged:(NSNotification *)notification {
     (void)notification;
@@ -376,6 +453,7 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
 }
 - (void)applicationWillTerminate:(NSNotification *)notification {
     (void)notification; (void)_quitting;
+    [_watcher stop];
     if (_hotkey) UnregisterEventHotKey(_hotkey);
     if (_hotkeyPlus) UnregisterEventHotKey(_hotkeyPlus);
     if (_hotkeyShiftPlus) UnregisterEventHotKey(_hotkeyShiftPlus);

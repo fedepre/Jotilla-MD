@@ -7,7 +7,7 @@ CC := xcrun clang
 COMMON := -arch $(ARCH) -mmacosx-version-min=$(MIN_MACOS) -O2 -Wall -Wextra -Werror -Isrc
 CFLAGS := $(COMMON) -std=c17
 OBJCFLAGS := $(COMMON) -fobjc-arc -fblocks
-FRAMEWORKS := -framework AppKit -framework Carbon -framework ServiceManagement -framework QuartzCore
+FRAMEWORKS := -framework AppKit -framework Carbon -framework ServiceManagement -framework QuartzCore -framework CoreServices
 CORE := src/date.c src/colors.c
 CORE_C := src/core/md_doc.c src/core/md_format.c src/core/json_lite.c src/core/config_routes.c
 MAC := $(filter-out src/macos/main.m,$(wildcard src/macos/*.m))

@@ -42,6 +42,16 @@ typedef NS_ENUM(NSInteger, JNRouteOrigin) {
 @property(nonatomic, strong) NSMutableArray<NSArray<NSString *> *> *yamlExtras;
 @end
 
+@interface JNExternalChangeSet : NSObject
+@property(nonatomic) BOOL routesChanged;
+@property(nonatomic, strong) NSArray<JNRecord *> *addedRecords;
+@property(nonatomic, strong) NSArray<JNRecord *> *updatedRecords;
+@property(nonatomic, strong) NSArray<JNRecord *> *removedRecords;
+@property(nonatomic, strong) NSArray<JNRecord *> *conflictedRecords;
+@property(nonatomic, strong) NSSet<NSString *> *deletedConflictIDs;
+@property(nonatomic, readonly) BOOL hasChanges;
+@end
+
 /* Main-thread metadata snapshot. Search takes an immutable copy and reads .md
    files on its one serial queue; editor contents never enter the search cache. */
 @interface JNStore : NSObject
@@ -62,7 +72,13 @@ typedef NS_ENUM(NSInteger, JNRouteOrigin) {
 - (BOOL)reload:(NSError * _Nullable * _Nullable)error;
 - (JNRecord *)newRecord;
 - (nullable NSAttributedString *)read:(JNRecord *)record error:(NSError * _Nullable * _Nullable)error;
+- (nullable NSAttributedString *)reloadRecord:(JNRecord *)record error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)save:(JNRecord *)record text:(NSAttributedString *)text error:(NSError * _Nullable * _Nullable)error;
+- (BOOL)forceSave:(JNRecord *)record text:(NSAttributedString *)text error:(NSError * _Nullable * _Nullable)error;
+- (void)discardConflictedDeletedRecord:(JNRecord *)record;
+- (nullable JNExternalChangeSet *)reconcileExternalChangesAtPaths:(nullable NSSet<NSString *> *)changedPaths
+                                                     isRecordDirty:(BOOL (^ _Nullable)(JNRecord *record))isDirty
+                                                             error:(NSError * _Nullable * _Nullable)error;
 - (nullable NSData *)serializedMarkdownFor:(JNRecord *)record text:(NSAttributedString *)text error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)saveMetadata:(NSError * _Nullable * _Nullable)error;
 - (BOOL)remove:(JNRecord *)record error:(NSError * _Nullable * _Nullable)error;

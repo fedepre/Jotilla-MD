@@ -1,5 +1,6 @@
 #import "../../src/macos/App.h"
 #import "../../src/macos/Settings.h"
+#import "../../src/macos/Watcher.h"
 #import "../../src/macos/Palette.h"
 #import "../../src/macos/Calendar.h"
 #import "../../src/macos/MarkdownBridge.h"
@@ -376,6 +377,130 @@ static void routingAndSettingsUIChecks(void) {
     [fm removeItemAtURL:base error:NULL];
 }
 
+static BOOL waitUntil(NSTimeInterval timeout, BOOL (^condition)(void)) {
+    NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:timeout];
+    while(deadline.timeIntervalSinceNow>0) {
+        if(condition()) return YES;
+        pump(0.05);
+    }
+    return condition();
+}
+
+static void fileWatcherAndConflictUIChecks(void) {
+    NSURL *base=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:[@"Jotilla-m5-ui-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSURL *profile=[base URLByAppendingPathComponent:@"profile" isDirectory:YES];
+    NSURL *syncRoot=[base URLByAppendingPathComponent:@"CloudSync" isDirectory:YES];
+    NSURL *clientDir=[syncRoot URLByAppendingPathComponent:@"Clienti/Acme" isDirectory:YES];
+    NSURL *betaDir=[syncRoot URLByAppendingPathComponent:@"Clienti/Beta" isDirectory:YES];
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSError *error=nil;
+    [fm createDirectoryAtURL:profile withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fm createDirectoryAtURL:syncRoot withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fm createDirectoryAtURL:clientDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fm createDirectoryAtURL:betaDir withIntermediateDirectories:YES attributes:nil error:NULL];
+
+    JNApp *app=[JNApp new];
+    app.store=[[JNStore alloc] initWithLocalConfigURL:[profile URLByAppendingPathComponent:@"local_config.json"]
+                                    fallbackDirectory:[profile URLByAppendingPathComponent:@"notes" isDirectory:YES]
+                                                error:&error];
+    check(app.store!=nil,"isolated M5 UI store");
+    [app installMenu];
+    check([app applySyncRoot:syncRoot error:&error],"configure M5 sync_root");
+    check([app.store assignTag:@"acme" toFolderURL:clientDir outOrigin:NULL error:&error],"assign #acme route");
+    [app didUpdateRoutes];
+    [app browse:nil];
+    JNBrowser *browser=[app valueForKey:@"browser"];
+    pump(0.15);
+
+    /* 1. AI agent creates external .md in routed folder -> appears automatically in store & explorer */
+    NSURL *aiFile=[clientDir URLByAppendingPathComponent:@"ai-agent.md"];
+    check(JNWrite([@"# Nota Agente\nPrima riga\n" dataUsingEncoding:NSUTF8StringEncoding],aiFile,&error),"AI writes external .md");
+    check(waitUntil(4.0, ^BOOL {
+        for(NSDictionary *entry in [browser valueForKey:@"results"]) {
+            if([entry[@"filename"] isEqual:@"ai-agent.md"] && [entry[@"title"] isEqual:@"Nota Agente"]) return YES;
+        }
+        return NO;
+    }),"external .md appears automatically in explorer via FSEvents");
+
+    JNRecord *aiRec=nil;
+    for(JNRecord *r in app.store.records) if([r.filename isEqual:@"ai-agent.md"]) aiRec=r;
+    check(aiRec!=nil && [aiRec.tags isEqual:@"acme"],"external .md has inferred #acme tag");
+
+    /* 2. Open clean note -> external edit -> silent reload without conflict banner */
+    [app openRecord:aiRec activate:YES];
+    JNNote *note=app.notes[aiRec.identifier];
+    check(note!=nil && !note.dirty && !note.externalConflict,"note opens clean");
+    check(JNWrite([@"# Nota Agente\nAggiornamento silenzioso\n" dataUsingEncoding:NSUTF8StringEncoding],aiFile,&error),"external edit on clean note");
+    check(waitUntil(4.0, ^BOOL {
+        return [note.editor.string containsString:@"Aggiornamento silenzioso"];
+    }),"clean note silently reloads external edit");
+    check(!note.externalConflict && !note.dirty,"clean reload shows no conflict banner");
+
+    /* 3. Dirty note -> external edit -> conflict banner appears; Reload loads external text */
+    [note.editor insertText:@"Modifica locale non salvata" replacementRange:NSMakeRange(0,note.editor.string.length)];
+    check(note.dirty,"note marked dirty after local edit");
+    check(JNWrite([@"# Nota Agente\nVersione cloud in conflitto\n" dataUsingEncoding:NSUTF8StringEncoding],aiFile,&error),"external edit while note is dirty");
+    check(waitUntil(4.0, ^BOOL { return note.externalConflict && !note.externalDeleted; }),"conflict banner shown for dirty note");
+    pump(0.9);
+    NSString *diskStillExternal=[NSString stringWithContentsOfURL:aiFile encoding:NSUTF8StringEncoding error:&error];
+    check([diskStillExternal containsString:@"Versione cloud in conflitto"],"debounce timer does not overwrite external file during conflict");
+    [note resolveConflictReload:nil];
+    check(!note.externalConflict && !note.dirty && [note.editor.string containsString:@"Versione cloud in conflitto"],"Reload resolves conflict with external text");
+
+    /* 4. Dirty note -> external edit -> Keep overwrites disk without self-write reload loop */
+    [note.editor insertText:@"Testo locale da tenere" replacementRange:NSMakeRange(0,note.editor.string.length)];
+    check(note.dirty,"dirty again");
+    check(JNWrite([@"# Nota Agente\nAltra modifica esterna\n" dataUsingEncoding:NSUTF8StringEncoding],aiFile,&error),"second external edit");
+    check(waitUntil(4.0, ^BOOL { return note.externalConflict; }),"conflict banner shown again");
+    [note resolveConflictKeep:nil];
+    check(!note.externalConflict && !note.dirty,"Keep clears conflict banner and dirty state");
+    pump(0.4);
+    check([note.editor.string isEqual:@"Testo locale da tenere"] && !note.externalConflict,"Keep does not cause self-write reload loop");
+
+    /* 5. Dirty note -> external delete -> conflict banner (deleted) -> Keep recreates file */
+    [note.editor insertText:@"Nota salvata dal conflitto" replacementRange:NSMakeRange(0,note.editor.string.length)];
+    check(note.dirty,"dirty before external delete");
+    check([fm removeItemAtURL:aiFile error:&error],"delete file externally while dirty");
+    check(waitUntil(4.0, ^BOOL { return note.externalConflict && note.externalDeleted; }),"removed-externally conflict banner shown");
+    [note resolveConflictKeep:nil];
+    check(!note.externalConflict && [fm fileExistsAtPath:aiFile.path],"Keep recreates deleted file on disk");
+
+    /* 6. Clean note -> external delete -> closes automatically and disappears from Explorer */
+    check(!note.dirty,"note is clean before external delete");
+    check([fm removeItemAtURL:aiFile error:&error],"delete clean note externally");
+    check(waitUntil(4.0, ^BOOL { return app.notes[aiRec.identifier]==nil && app.store.records.count==0; }),"clean external delete closes note and removes from store");
+
+    /* 7. External routes.json update + new .md in new route folder -> watcher picks up both */
+    NSURL *routesFile=[syncRoot URLByAppendingPathComponent:@"Jotilla/routes.json"];
+    NSString *updatedRoutes=@"{\n  \"default\": \"Jotilla/Inbox\",\n  \"routes\": {\n    \"acme\": \"Clienti/Acme\",\n    \"beta\": \"Clienti/Beta\"\n  }\n}\n";
+    check(JNWrite([updatedRoutes dataUsingEncoding:NSUTF8StringEncoding],routesFile,&error),"update routes.json externally");
+    NSURL *betaFile=[betaDir URLByAppendingPathComponent:@"beta-note.md"];
+    check(JNWrite([@"# Beta Note\nContenuto beta\n" dataUsingEncoding:NSUTF8StringEncoding],betaFile,&error),"write note in new beta route");
+    check(waitUntil(4.0, ^BOOL {
+        for(NSDictionary *entry in [browser valueForKey:@"results"]) {
+            if([entry[@"filename"] isEqual:@"beta-note.md"]) return YES;
+        }
+        return NO;
+    }),"external routes.json update adds watcher folder and surfaces new note in explorer");
+
+    /* 8. Debounce timing check: rapid edit does not flush immediately (<200ms), then flushes within 1.2s */
+    [app newNote:nil];
+    JNNote *debounced=nil;
+    for(JNNote *n in app.notes.allValues) if(![n.record.identifier isEqual:aiRec.identifier]) debounced=n;
+    check(debounced!=nil,"new note for debounce timing check");
+    [debounced.editor insertText:@"Debounce test" replacementRange:NSMakeRange(0,0)];
+    NSURL *debouncedURL=[app.store URLForRecord:debounced.record];
+    pump(0.2);
+    check(![fm fileExistsAtPath:debouncedURL.path],"edit does not flush before 750ms debounce");
+    check(waitUntil(1.5, ^BOOL { return [fm fileExistsAtPath:debouncedURL.path] && !debounced.dirty; }),"debounced edit flushes within ~1s");
+
+    for(JNNote *n in app.notes.allValues) [n detach];
+    [app.notes removeAllObjects];
+    [app.watcher stop];
+    [browser.window orderOut:nil];
+    [fm removeItemAtURL:base error:NULL];
+}
+
 static void profile(void) {
     NSURL *root=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
     [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -593,6 +718,7 @@ int main(void) { @autoreleasepool {
     scrollingAndRecallChecks();
     markdownEditorChecks();
     routingAndSettingsUIChecks();
+    fileWatcherAndConflictUIChecks();
     if(getenv("JOTILLA_PROFILE")) profile();
     printf("PASS: %u native UI checks.\n",checks);
 } return 0; }

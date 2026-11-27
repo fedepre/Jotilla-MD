@@ -1,5 +1,6 @@
 #import "Store.h"
 #import "MarkdownBridge.h"
+#import <CommonCrypto/CommonDigest.h>
 #include "../core/config_routes.h"
 #include "../date.h"
 #include <errno.h>
@@ -59,15 +60,37 @@ static NSURL *canonicalFolderURL(NSURL *url) {
     return [NSURL fileURLWithPath:resolved.path isDirectory:YES];
 }
 
-static NSString *canonicalFolderKey(NSURL *url) {
-    NSURL *canon = canonicalFolderURL(url);
+static NSString *canonicalPathKey(NSString *path) {
     char *norm = NULL;
-    if (cfg_path_normalize(canon.path.UTF8String, CFG_SEP_POSIX, &norm) == CFG_OK && norm) {
+    if (cfg_path_normalize(path.UTF8String, CFG_SEP_POSIX, &norm) == CFG_OK && norm) {
         NSString *key = [[NSString stringWithUTF8String:norm] lowercaseStringWithLocale:[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]];
         free(norm);
         if (key) return key;
     }
-    return [canon.path lowercaseStringWithLocale:[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]] ?: @"";
+    return [path lowercaseStringWithLocale:[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]] ?: @"";
+}
+
+static NSString *canonicalFolderKey(NSURL *url) {
+    return canonicalPathKey(canonicalFolderURL(url).path);
+}
+
+static NSString *canonicalFilePath(NSURL *url) {
+    NSURL *parent = canonicalFolderURL(url.URLByDeletingLastPathComponent);
+    NSString *name = url.lastPathComponent;
+    return name.length ? [parent URLByAppendingPathComponent:name isDirectory:NO].path : parent.path;
+}
+
+static NSString *sha256Hex(NSData *data) {
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    char hex[CC_SHA256_DIGEST_LENGTH * 2 + 1];
+    static const char kHex[] = "0123456789abcdef";
+    for (size_t i = 0; i < CC_SHA256_DIGEST_LENGTH; ++i) {
+        hex[i * 2] = kHex[(digest[i] >> 4) & 0xF];
+        hex[i * 2 + 1] = kHex[digest[i] & 0xF];
+    }
+    hex[CC_SHA256_DIGEST_LENGTH * 2] = '\0';
+    return [NSString stringWithUTF8String:hex];
 }
 
 static bool fileExistsInDirectory(const char *filename, void *ctx) {
@@ -79,7 +102,8 @@ static bool fileExistsInDirectory(const char *filename, void *ctx) {
 }
 
 BOOL JNWrite(NSData *data, NSURL *url, NSError **error) {
-    NSString *pattern = [url.path stringByAppendingString:@".XXXXXX"];
+    NSURL *parentURL = url.URLByDeletingLastPathComponent;
+    NSString *pattern = [parentURL.path stringByAppendingPathComponent:@".jotilla-tmp.XXXXXX"];
     char *temporary = strdup(pattern.fileSystemRepresentation);
     if (!temporary) return fail(error, @"Not enough memory to save the archive.");
     int fd = mkstemp(temporary), saved = 0;
@@ -92,13 +116,25 @@ BOOL JNWrite(NSData *data, NSURL *url, NSError **error) {
         if (count <= 0) { saved = count < 0 ? errno : EIO; break; }
         bytes += count; left -= (size_t)count;
     }
-    if (!saved && fsync(fd)) saved = errno;
+    if (!saved && fsync(fd)) {
+        if (errno != EINVAL && errno != ENOTSUP) saved = errno;
+    }
     if (fd >= 0 && close(fd) && !saved) saved = errno;
-    if (!saved && rename(temporary, url.fileSystemRepresentation)) saved = errno;
+    if (!saved) {
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (rename(temporary, url.fileSystemRepresentation) == 0) {
+                saved = 0;
+                break;
+            }
+            saved = errno;
+            if (saved != EBUSY && saved != EAGAIN) break;
+            usleep(15000);
+        }
+    }
     if (saved && fd >= 0) unlink(temporary);
     free(temporary);
     if (!saved) {
-        int parent = open(url.URLByDeletingLastPathComponent.fileSystemRepresentation, O_RDONLY);
+        int parent = open(parentURL.fileSystemRepresentation, O_RDONLY);
         if (parent >= 0) { (void)fsync(parent); close(parent); }
         return YES;
     }
@@ -228,6 +264,22 @@ static void populateRecordFromDoc(JNRecord *record, const MdDoc *doc, NSString *
 }
 @end
 
+@implementation JNExternalChangeSet
+- (instancetype)init {
+    if ((self = [super init])) {
+        _addedRecords = @[];
+        _updatedRecords = @[];
+        _removedRecords = @[];
+        _conflictedRecords = @[];
+        _deletedConflictIDs = [NSSet set];
+    }
+    return self;
+}
+- (BOOL)hasChanges {
+    return _routesChanged || _addedRecords.count || _updatedRecords.count || _removedRecords.count || _conflictedRecords.count;
+}
+@end
+
 @implementation JNStore {
     NSURL *_localConfigURL;
     NSURL *_fallbackDirectory;
@@ -244,6 +296,11 @@ static void populateRecordFromDoc(JNRecord *record, const MdDoc *doc, NSString *
     NSData *_stateSnapshot;
     NSString *_stateVersion;
     NSMutableDictionary<NSString *, NSString *> *_versions;
+    NSMutableDictionary<NSString *, NSString *> *_hashes;
+    NSMutableDictionary<NSString *, NSNumber *> *_selfDeletes;
+    NSMutableDictionary<NSString *, NSDictionary *> *_pendingRelocations;
+    NSString *_routesVersion;
+    NSString *_routesHash;
     NSDictionary *_savedState;
     int _lock;
 }
@@ -268,6 +325,9 @@ static void populateRecordFromDoc(JNRecord *record, const MdDoc *doc, NSString *
     _defaultRelativeDir = kDefaultRelativeInbox;
     _folders = @[];
     _configuredRoutes = @[];
+    _hashes = [NSMutableDictionary dictionary];
+    _selfDeletes = [NSMutableDictionary dictionary];
+    _pendingRelocations = [NSMutableDictionary dictionary];
 
     NSURL *cfgParent = canonicalFolderURL(localConfigURL.URLByDeletingLastPathComponent);
     if (![NSFileManager.defaultManager createDirectoryAtURL:cfgParent withIntermediateDirectories:YES attributes:nil error:error]) return nil;
@@ -397,7 +457,146 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
         return fail(error, cfgErrorMessage(r, @"Could not serialize routes.json."));
     }
     NSData *data = [NSData dataWithBytesNoCopy:buf length:len freeWhenDone:YES];
-    return JNWrite(data, url, error);
+    if (!JNWrite(data, url, error)) return NO;
+    if (_routesFileURL && [canonicalPathKey(canonicalFilePath(url)) isEqual:canonicalPathKey(canonicalFilePath(_routesFileURL))]) {
+        _routesVersion = version(url);
+        _routesHash = sha256Hex(data);
+    }
+    return YES;
+}
+
+static NSUInteger resolveCreatedDay(const MdDoc *doc, NSString *candidateID, NSURL *file) {
+    unsigned createdYMD = 0;
+    if (doc && doc->created && strlen(doc->created) >= 10) {
+        char datePrefix[11];
+        memcpy(datePrefix, doc->created, 10);
+        datePrefix[10] = '\0';
+        md_doc_date_to_ymd(datePrefix, &createdYMD);
+    }
+    if (date_valid(createdYMD)) return createdYMD;
+
+    unsigned idDay = candidateID.length >= 8 ? (unsigned)[[candidateID substringToIndex:8] integerValue] : 0;
+    if (date_valid(idDay)) return idDay;
+
+    NSDate *created = nil;
+    if ([file getResourceValue:&created forKey:NSURLCreationDateKey error:NULL] && created) {
+        NSDateComponents *c = [[[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian]
+            components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:created];
+        return (NSUInteger)(c.year * 10000 + c.month * 100 + c.day);
+    }
+    return 0;
+}
+
+static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
+                                    const CfgSharedRoutes * _Nullable sharedCfg,
+                                    NSURL *activeDir,
+                                    NSArray<JNFolderInfo *> **outFolders,
+                                    NSArray<JNFolderInfo *> **outConfiguredRoutes,
+                                    NSError **error) {
+    BOOL hasSync = (localCfg->sync_root && localCfg->sync_root[0] && sharedCfg != NULL);
+    NSMutableArray<JNFolderInfo *> *folders = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenKeys = [NSMutableSet set];
+
+    if (hasSync) {
+        CfgFolderList cFolders;
+        CfgResult cr = cfg_collect_folders(localCfg, sharedCfg, CFG_SEP_POSIX, true, &cFolders);
+        if (cr != CFG_OK) {
+            return fail(error, cfgErrorMessage(cr, @"Could not collect configured folders."));
+        }
+        for (size_t i = 0; i < cFolders.count; ++i) {
+            const CfgFolderItem *it = &cFolders.items[i];
+            NSString *resStr = [NSString stringWithUTF8String:it->resolved_dir];
+            if (!resStr.length) continue;
+            NSURL *dirURL = canonicalFolderURL([NSURL fileURLWithPath:resStr isDirectory:YES]);
+            NSString *key = canonicalFolderKey(dirURL);
+            if ([seenKeys containsObject:key]) continue;
+            [seenKeys addObject:key];
+            JNFolderInfo *info = [JNFolderInfo new];
+            info.origin = (JNRouteOrigin)it->origin;
+            info.routeTag = it->tag ? [NSString stringWithUTF8String:it->tag] : nil;
+            info.directoryURL = dirURL;
+            info.relativePath = it->relative_dir ? [NSString stringWithUTF8String:it->relative_dir] : nil;
+            info.folderKey = key;
+            if (info.origin == JNRouteOriginDefault) {
+                info.displayName = dirURL.lastPathComponent.length ? dirURL.lastPathComponent : @"Inbox";
+            } else {
+                info.displayName = [NSString stringWithFormat:@"#%@ — %@", info.routeTag ?: @"", info.relativePath ?: dirURL.lastPathComponent];
+            }
+            [folders addObject:info];
+        }
+        cfg_folder_list_free(&cFolders);
+    } else {
+        JNFolderInfo *defInfo = [JNFolderInfo new];
+        defInfo.origin = JNRouteOriginDefault;
+        defInfo.directoryURL = activeDir;
+        defInfo.folderKey = canonicalFolderKey(activeDir);
+        defInfo.displayName = activeDir.lastPathComponent.length ? activeDir.lastPathComponent : @"Notes";
+        [seenKeys addObject:defInfo.folderKey];
+        [folders addObject:defInfo];
+
+        CfgFolderList cFolders;
+        if (cfg_collect_folders(localCfg, NULL, CFG_SEP_POSIX, true, &cFolders) == CFG_OK) {
+            for (size_t i = 0; i < cFolders.count; ++i) {
+                const CfgFolderItem *it = &cFolders.items[i];
+                NSString *resStr = [NSString stringWithUTF8String:it->resolved_dir];
+                if (!resStr.length) continue;
+                NSURL *dirURL = canonicalFolderURL([NSURL fileURLWithPath:resStr isDirectory:YES]);
+                NSString *key = canonicalFolderKey(dirURL);
+                if ([seenKeys containsObject:key]) continue;
+                [seenKeys addObject:key];
+                JNFolderInfo *info = [JNFolderInfo new];
+                info.origin = (JNRouteOrigin)it->origin;
+                info.routeTag = it->tag ? [NSString stringWithUTF8String:it->tag] : nil;
+                info.directoryURL = dirURL;
+                info.folderKey = key;
+                info.displayName = [NSString stringWithFormat:@"#%@ — %@", info.routeTag ?: @"", dirURL.lastPathComponent];
+                [folders addObject:info];
+            }
+            cfg_folder_list_free(&cFolders);
+        }
+    }
+
+    NSMutableArray<JNFolderInfo *> *configuredRoutes = [NSMutableArray array];
+    if (hasSync) {
+        for (size_t i = 0; i < sharedCfg->route_count; ++i) {
+            const char *tag = sharedCfg->routes[i].tag;
+            const char *rel = sharedCfg->routes[i].path;
+            char *resolved = NULL;
+            if (cfg_path_resolve(localCfg->sync_root, rel, CFG_SEP_POSIX, &resolved) != CFG_OK || !resolved) {
+                free(resolved);
+                continue;
+            }
+            NSURL *dirURL = canonicalFolderURL([NSURL fileURLWithPath:[NSString stringWithUTF8String:resolved] isDirectory:YES]);
+            free(resolved);
+            JNFolderInfo *info = [JNFolderInfo new];
+            info.origin = JNRouteOriginShared;
+            info.routeTag = [NSString stringWithUTF8String:tag];
+            info.directoryURL = dirURL;
+            info.relativePath = [NSString stringWithUTF8String:rel];
+            info.folderKey = canonicalFolderKey(dirURL);
+            info.shadowed = cfg_local_get_route(localCfg, tag) != NULL;
+            info.displayName = info.relativePath ?: dirURL.path;
+            [configuredRoutes addObject:info];
+        }
+    }
+    for (size_t i = 0; i < localCfg->local_route_count; ++i) {
+        const char *tag = localCfg->local_routes[i].tag;
+        const char *absP = localCfg->local_routes[i].path;
+        NSString *absStr = [NSString stringWithUTF8String:absP];
+        if (!absStr.length) continue;
+        NSURL *dirURL = canonicalFolderURL([NSURL fileURLWithPath:absStr isDirectory:YES]);
+        JNFolderInfo *info = [JNFolderInfo new];
+        info.origin = JNRouteOriginLocal;
+        info.routeTag = [NSString stringWithUTF8String:tag];
+        info.directoryURL = dirURL;
+        info.folderKey = canonicalFolderKey(dirURL);
+        info.displayName = dirURL.path;
+        [configuredRoutes addObject:info];
+    }
+
+    *outFolders = [folders copy];
+    *outConfiguredRoutes = [configuredRoutes copy];
+    return YES;
 }
 
 - (BOOL)reload:(NSError **)error {
@@ -422,6 +621,8 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
     NSURL *syncRootURL = nil;
     NSURL *routesFileURL = nil;
     NSURL *activeDir = nil;
+    NSString *routesVersion = nil;
+    NSString *routesHash = nil;
     BOOL hasSync = (localCfg.sync_root && localCfg.sync_root[0]);
 
     if (hasSync) {
@@ -448,6 +649,7 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
         free(routesPath);
 
         if ([NSFileManager.defaultManager fileExistsAtPath:routesFileURL.path]) {
+            routesVersion = version(routesFileURL);
             NSData *routesData = [NSData dataWithContentsOfURL:routesFileURL options:0 error:error];
             if (!routesData) {
                 cfg_local_free(&localCfg);
@@ -459,6 +661,7 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
                 cfg_shared_free(&sharedCfg);
                 return fail(error, @"The shared routes.json file is too large.");
             }
+            routesHash = sha256Hex(routesData);
             if (routesData.length) {
                 CfgResult r = cfg_shared_parse(routesData.bytes, routesData.length, &sharedCfg);
                 if (r != CFG_OK) {
@@ -467,6 +670,8 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
                     return fail(error, cfgErrorMessage(r, @"The shared routes.json file is invalid."));
                 }
             }
+        } else {
+            routesVersion = @"missing";
         }
 
         const char *defRel = (sharedCfg.default_dir && sharedCfg.default_dir[0]) ? sharedCfg.default_dir : kDefaultRelativeInbox.UTF8String;
@@ -531,111 +736,18 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
         if (clean.count) stateNotes[nid] = clean;
     }
 
-    NSMutableArray<JNFolderInfo *> *folders = [NSMutableArray array];
-    NSMutableSet<NSString *> *seenKeys = [NSMutableSet set];
-
-    if (hasSync) {
-        CfgFolderList cFolders;
-        CfgResult cr = cfg_collect_folders(&localCfg, &sharedCfg, CFG_SEP_POSIX, true, &cFolders);
-        if (cr != CFG_OK) {
-            cfg_local_free(&localCfg);
-            cfg_shared_free(&sharedCfg);
-            return fail(error, cfgErrorMessage(cr, @"Could not collect configured folders."));
-        }
-        for (size_t i = 0; i < cFolders.count; ++i) {
-            const CfgFolderItem *it = &cFolders.items[i];
-            NSString *resStr = [NSString stringWithUTF8String:it->resolved_dir];
-            if (!resStr.length) continue;
-            NSURL *dirURL = canonicalFolderURL([NSURL fileURLWithPath:resStr isDirectory:YES]);
-            NSString *key = canonicalFolderKey(dirURL);
-            if ([seenKeys containsObject:key]) continue;
-            [seenKeys addObject:key];
-            JNFolderInfo *info = [JNFolderInfo new];
-            info.origin = (JNRouteOrigin)it->origin;
-            info.routeTag = it->tag ? [NSString stringWithUTF8String:it->tag] : nil;
-            info.directoryURL = dirURL;
-            info.relativePath = it->relative_dir ? [NSString stringWithUTF8String:it->relative_dir] : nil;
-            info.folderKey = key;
-            if (info.origin == JNRouteOriginDefault) {
-                info.displayName = dirURL.lastPathComponent.length ? dirURL.lastPathComponent : @"Inbox";
-            } else {
-                info.displayName = [NSString stringWithFormat:@"#%@ — %@", info.routeTag ?: @"", info.relativePath ?: dirURL.lastPathComponent];
-            }
-            [folders addObject:info];
-        }
-        cfg_folder_list_free(&cFolders);
-    } else {
-        JNFolderInfo *defInfo = [JNFolderInfo new];
-        defInfo.origin = JNRouteOriginDefault;
-        defInfo.directoryURL = activeDir;
-        defInfo.folderKey = canonicalFolderKey(activeDir);
-        defInfo.displayName = activeDir.lastPathComponent.length ? activeDir.lastPathComponent : @"Notes";
-        [seenKeys addObject:defInfo.folderKey];
-        [folders addObject:defInfo];
-
-        CfgFolderList cFolders;
-        if (cfg_collect_folders(&localCfg, NULL, CFG_SEP_POSIX, true, &cFolders) == CFG_OK) {
-            for (size_t i = 0; i < cFolders.count; ++i) {
-                const CfgFolderItem *it = &cFolders.items[i];
-                NSString *resStr = [NSString stringWithUTF8String:it->resolved_dir];
-                if (!resStr.length) continue;
-                NSURL *dirURL = canonicalFolderURL([NSURL fileURLWithPath:resStr isDirectory:YES]);
-                NSString *key = canonicalFolderKey(dirURL);
-                if ([seenKeys containsObject:key]) continue;
-                [seenKeys addObject:key];
-                JNFolderInfo *info = [JNFolderInfo new];
-                info.origin = (JNRouteOrigin)it->origin;
-                info.routeTag = it->tag ? [NSString stringWithUTF8String:it->tag] : nil;
-                info.directoryURL = dirURL;
-                info.folderKey = key;
-                info.displayName = [NSString stringWithFormat:@"#%@ — %@", info.routeTag ?: @"", dirURL.lastPathComponent];
-                [folders addObject:info];
-            }
-            cfg_folder_list_free(&cFolders);
-        }
-    }
-
-    NSMutableArray<JNFolderInfo *> *configuredRoutes = [NSMutableArray array];
-    if (hasSync) {
-        for (size_t i = 0; i < sharedCfg.route_count; ++i) {
-            const char *tag = sharedCfg.routes[i].tag;
-            const char *rel = sharedCfg.routes[i].path;
-            char *resolved = NULL;
-            if (cfg_path_resolve(localCfg.sync_root, rel, CFG_SEP_POSIX, &resolved) != CFG_OK || !resolved) {
-                free(resolved);
-                continue;
-            }
-            NSURL *dirURL = canonicalFolderURL([NSURL fileURLWithPath:[NSString stringWithUTF8String:resolved] isDirectory:YES]);
-            free(resolved);
-            JNFolderInfo *info = [JNFolderInfo new];
-            info.origin = JNRouteOriginShared;
-            info.routeTag = [NSString stringWithUTF8String:tag];
-            info.directoryURL = dirURL;
-            info.relativePath = [NSString stringWithUTF8String:rel];
-            info.folderKey = canonicalFolderKey(dirURL);
-            info.shadowed = cfg_local_get_route(&localCfg, tag) != NULL;
-            info.displayName = info.relativePath ?: dirURL.path;
-            [configuredRoutes addObject:info];
-        }
-    }
-    for (size_t i = 0; i < localCfg.local_route_count; ++i) {
-        const char *tag = localCfg.local_routes[i].tag;
-        const char *absP = localCfg.local_routes[i].path;
-        NSString *absStr = [NSString stringWithUTF8String:absP];
-        if (!absStr.length) continue;
-        NSURL *dirURL = canonicalFolderURL([NSURL fileURLWithPath:absStr isDirectory:YES]);
-        JNFolderInfo *info = [JNFolderInfo new];
-        info.origin = JNRouteOriginLocal;
-        info.routeTag = [NSString stringWithUTF8String:tag];
-        info.directoryURL = dirURL;
-        info.folderKey = canonicalFolderKey(dirURL);
-        info.displayName = dirURL.path;
-        [configuredRoutes addObject:info];
+    NSArray<JNFolderInfo *> *folders = nil;
+    NSArray<JNFolderInfo *> *configuredRoutes = nil;
+    if (!collectFoldersAndRoutes(&localCfg, hasSync ? &sharedCfg : NULL, activeDir, &folders, &configuredRoutes, error)) {
+        cfg_local_free(&localCfg);
+        cfg_shared_free(&sharedCfg);
+        return NO;
     }
 
     NSMutableArray<JNRecord *> *items = [NSMutableArray array];
     NSMutableSet<NSString *> *seenIDs = [NSMutableSet set];
     NSMutableDictionary<NSString *, NSString *> *versions = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *hashes = [NSMutableDictionary dictionary];
 
     for (JNFolderInfo *folder in folders) {
         BOOL isDir = NO;
@@ -749,31 +861,12 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
             record.settings = stateNotes[candidateID] ? [stateNotes[candidateID] mutableCopy] : [NSMutableDictionary dictionary];
             populateRecordFromDoc(record, &doc, filename, inferredTag);
 
-            unsigned createdYMD = 0;
-            if (doc.created && strlen(doc.created) >= 10) {
-                char datePrefix[11];
-                memcpy(datePrefix, doc.created, 10);
-                datePrefix[10] = '\0';
-                md_doc_date_to_ymd(datePrefix, &createdYMD);
-            }
-            if (date_valid(createdYMD)) {
-                record.createdDay = createdYMD;
-            } else {
-                unsigned idDay = candidateID.length >= 8 ? (unsigned)[[candidateID substringToIndex:8] integerValue] : 0;
-                if (date_valid(idDay)) {
-                    record.createdDay = idDay;
-                } else {
-                    NSDate *created = nil;
-                    if ([file getResourceValue:&created forKey:NSURLCreationDateKey error:NULL] && created) {
-                        NSDateComponents *c = [[[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian]
-                            components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:created];
-                        record.createdDay = (NSUInteger)(c.year * 10000 + c.month * 100 + c.day);
-                    }
-                }
-            }
+            NSUInteger createdDay = resolveCreatedDay(&doc, candidateID, file);
+            if (createdDay) record.createdDay = createdDay;
 
             md_doc_free(&doc);
             versions[record.identifier] = fileVer;
+            hashes[record.identifier] = sha256Hex(data);
             [items addObject:record];
         }
     }
@@ -797,6 +890,8 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
     _directory = activeDir;
     _syncRootURL = syncRootURL;
     _routesFileURL = routesFileURL;
+    _routesVersion = routesVersion;
+    _routesHash = routesHash;
     _defaultRelativeDir = (sharedCfg.default_dir && sharedCfg.default_dir[0])
                               ? ([NSString stringWithUTF8String:sharedCfg.default_dir] ?: kDefaultRelativeInbox)
                               : kDefaultRelativeInbox;
@@ -810,6 +905,9 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
     _stateVersion = stateVersion;
     [self rememberState];
     _versions = versions;
+    _hashes = hashes;
+    [_selfDeletes removeAllObjects];
+    [_pendingRelocations removeAllObjects];
     return YES;
 }
 
@@ -846,6 +944,7 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
         return nil;
     }
     _versions[record.identifier] = fileVersion;
+    _hashes[record.identifier] = sha256Hex(data);
 
     MdDoc doc;
     if (md_doc_parse(data.bytes, data.length, &doc) != MD_OK) {
@@ -859,6 +958,23 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
     populateRecordFromDoc(record, &doc, record.filename, inferredTag);
     NSAttributedString *attributed = JNMarkdownToAttributedString(md_doc_body(&doc), doc.body_len, NSColor.blackColor);
     md_doc_free(&doc);
+    return attributed;
+}
+
+- (nullable NSAttributedString *)reloadRecord:(JNRecord *)record error:(NSError **)error {
+    NSDictionary *reloc = _pendingRelocations[record.identifier];
+    if (reloc) {
+        record.folderURL = reloc[@"folderURL"];
+        record.filename = reloc[@"filename"];
+        record.routeOrigin = (JNRouteOrigin)[reloc[@"origin"] integerValue];
+        NSString *rtag = reloc[@"routeTag"];
+        record.routeTag = rtag.length ? rtag : nil;
+        record.folderKey = reloc[@"folderKey"];
+        [_pendingRelocations removeObjectForKey:record.identifier];
+    }
+    NSAttributedString *attributed = [self read:record error:error];
+    if (!attributed) return nil;
+    ++record.revision;
     return attributed;
 }
 
@@ -1007,8 +1123,25 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
 - (BOOL)save:(JNRecord *)record text:(NSAttributedString *)text error:(NSError **)error {
     NSURL *currentURL = [self URLForRecord:record];
     NSString *expected = _versions[record.identifier] ?: @"missing";
-    if (![version(currentURL) isEqual:expected]) {
-        return fail(error, @"This note changed outside Jotilla. Export your edit as a copy, then reload the archive.");
+    NSString *diskVer = version(currentURL);
+    if (![diskVer isEqual:expected]) {
+        BOOL sameContent = NO;
+        if (![expected isEqual:@"missing"] && ![diskVer isEqual:@"missing"]) {
+            NSString *expectedHash = _hashes[record.identifier];
+            if (expectedHash) {
+                NSNumber *sz = nil;
+                [currentURL getResourceValue:&sz forKey:NSURLFileSizeKey error:NULL];
+                if (!sz || sz.unsignedLongLongValue <= 64 * 1024 * 1024) {
+                    NSData *diskData = [NSData dataWithContentsOfURL:currentURL];
+                    if (diskData && [sha256Hex(diskData) isEqual:expectedHash]) {
+                        sameContent = YES;
+                    }
+                }
+            }
+        }
+        if (!sameContent) {
+            return fail(error, @"This note changed outside Jotilla. Export your edit as a copy, then reload the archive.");
+        }
     }
     if (![version(_localConfigURL) isEqual:_stateVersion]) {
         return fail(error, @"Archive metadata changed outside Jotilla. Export your edit as a copy, then reload the archive.");
@@ -1061,8 +1194,10 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
     if (!JNWrite(mdData, targetURL, error)) return NO;
 
     if (dirChanged && [NSFileManager.defaultManager fileExistsAtPath:currentURL.path]) {
+        _selfDeletes[canonicalPathKey(canonicalFilePath(currentURL))] = @(CFAbsoluteTimeGetCurrent());
         NSError *removeErr = nil;
         if (![NSFileManager.defaultManager removeItemAtURL:currentURL error:&removeErr]) {
+            [_selfDeletes removeObjectForKey:canonicalPathKey(canonicalFilePath(currentURL))];
             [NSFileManager.defaultManager removeItemAtURL:targetURL error:NULL];
             if (error) *error = removeErr;
             return NO;
@@ -1076,6 +1211,8 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
     record.folderKey = canonicalFolderKey(destDirURL);
 
     _versions[record.identifier] = version(targetURL);
+    _hashes[record.identifier] = sha256Hex(mdData);
+    [_selfDeletes removeObjectForKey:canonicalPathKey(canonicalFilePath(targetURL))];
     record.persisted = YES;
     record.hasFrontmatter = YES;
     ++record.revision;
@@ -1111,6 +1248,471 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
     return [self saveMetadata:error];
 }
 
+- (BOOL)forceSave:(JNRecord *)record text:(NSAttributedString *)text error:(NSError **)error {
+    NSDictionary *reloc = _pendingRelocations[record.identifier];
+    NSURL *relocURL = nil;
+    if (reloc) {
+        NSURL *rDir = reloc[@"folderURL"];
+        NSString *rName = reloc[@"filename"];
+        if (rDir && rName.length) relocURL = [rDir URLByAppendingPathComponent:rName];
+    }
+
+    NSURL *currentURL = [self URLForRecord:record];
+    NSString *curVer = version(currentURL);
+    if ([curVer isEqual:@"missing"]) {
+        [_versions removeObjectForKey:record.identifier];
+    } else {
+        _versions[record.identifier] = curVer;
+    }
+
+    BOOL ok = [self save:record text:text error:error];
+    if (ok) {
+        [_pendingRelocations removeObjectForKey:record.identifier];
+        NSURL *finalURL = [self URLForRecord:record];
+        if (relocURL && ![canonicalPathKey(canonicalFilePath(relocURL)) isEqual:canonicalPathKey(canonicalFilePath(finalURL))]) {
+            if ([NSFileManager.defaultManager fileExistsAtPath:relocURL.path]) {
+                _selfDeletes[canonicalPathKey(canonicalFilePath(relocURL))] = @(CFAbsoluteTimeGetCurrent());
+                [NSFileManager.defaultManager removeItemAtURL:relocURL error:NULL];
+            }
+        }
+    }
+    return ok;
+}
+
+- (void)discardConflictedDeletedRecord:(JNRecord *)record {
+    [_items removeObject:record];
+    [_stateNotes removeObjectForKey:record.identifier];
+    [_versions removeObjectForKey:record.identifier];
+    [_hashes removeObjectForKey:record.identifier];
+    [_pendingRelocations removeObjectForKey:record.identifier];
+    record.persisted = NO;
+}
+
+- (nullable JNExternalChangeSet *)reconcileExternalChangesAtPaths:(nullable NSSet<NSString *> *)changedPaths
+                                                     isRecordDirty:(BOOL (^ _Nullable)(JNRecord *record))isDirty
+                                                             error:(NSError **)error {
+    (void)error;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    for (NSString *key in _selfDeletes.allKeys) {
+        if (now - [_selfDeletes[key] doubleValue] > 3.0) {
+            [_selfDeletes removeObjectForKey:key];
+        }
+    }
+
+    JNExternalChangeSet *changeSet = [JNExternalChangeSet new];
+
+    NSMutableSet<NSString *> *changedKeys = nil;
+    NSMutableSet<NSString *> *changedParentKeys = nil;
+    if (changedPaths) {
+        changedKeys = [NSMutableSet setWithCapacity:changedPaths.count];
+        changedParentKeys = [NSMutableSet setWithCapacity:changedPaths.count];
+        for (NSString *p in changedPaths) {
+            if (!p.length) continue;
+            NSURL *u = [NSURL fileURLWithPath:p];
+            [changedKeys addObject:canonicalPathKey(canonicalFilePath(u))];
+            [changedParentKeys addObject:canonicalFolderKey(u.URLByDeletingLastPathComponent)];
+        }
+    }
+
+    if (_routesFileURL) {
+        NSString *routesKey = canonicalPathKey(canonicalFilePath(_routesFileURL));
+        NSString *routesParentKey = canonicalFolderKey(_routesFileURL.URLByDeletingLastPathComponent);
+        BOOL checkRoutes = (!changedKeys || [changedKeys containsObject:routesKey] || [changedParentKeys containsObject:routesParentKey]);
+        if (checkRoutes) {
+            NSString *curRoutesVer = version(_routesFileURL);
+            if (![curRoutesVer isEqual:(_routesVersion ?: @"missing")]) {
+                if ([NSFileManager.defaultManager fileExistsAtPath:_routesFileURL.path]) {
+                    NSData *routesData = [NSData dataWithContentsOfURL:_routesFileURL options:0 error:NULL];
+                    if (routesData && routesData.length <= 64 * 1024 * 1024) {
+                        NSString *curRoutesHash = sha256Hex(routesData);
+                        if ([curRoutesHash isEqual:_routesHash]) {
+                            _routesVersion = curRoutesVer;
+                        } else {
+                            CfgSharedRoutes nextShared;
+                            cfg_shared_init(&nextShared);
+                            if (cfg_shared_parse(routesData.bytes, routesData.length, &nextShared) == CFG_OK) {
+                                const char *defRel = (nextShared.default_dir && nextShared.default_dir[0]) ? nextShared.default_dir : kDefaultRelativeInbox.UTF8String;
+                                char *defPath = NULL;
+                                if (cfg_path_resolve(_localConfig.sync_root, defRel, CFG_SEP_POSIX, &defPath) == CFG_OK && defPath) {
+                                    NSURL *nextActiveDir = canonicalFolderURL([NSURL fileURLWithPath:[NSString stringWithUTF8String:defPath] isDirectory:YES]);
+                                    [NSFileManager.defaultManager createDirectoryAtURL:nextActiveDir withIntermediateDirectories:YES attributes:nil error:NULL];
+                                    NSArray<JNFolderInfo *> *nextFolders = nil;
+                                    NSArray<JNFolderInfo *> *nextConfigured = nil;
+                                    if (collectFoldersAndRoutes(&_localConfig, &nextShared, nextActiveDir, &nextFolders, &nextConfigured, NULL)) {
+                                        cfg_shared_free(&_sharedRoutes);
+                                        _sharedRoutes = nextShared;
+                                        _directory = nextActiveDir;
+                                        _defaultRelativeDir = (nextShared.default_dir && nextShared.default_dir[0])
+                                            ? ([NSString stringWithUTF8String:nextShared.default_dir] ?: kDefaultRelativeInbox)
+                                            : kDefaultRelativeInbox;
+                                        _folders = nextFolders;
+                                        _configuredRoutes = nextConfigured;
+                                        _routesVersion = curRoutesVer;
+                                        _routesHash = curRoutesHash;
+                                        changeSet.routesChanged = YES;
+                                        free(defPath);
+                                        goto routes_done;
+                                    }
+                                }
+                                free(defPath);
+                            }
+                            cfg_shared_free(&nextShared);
+                        }
+                    }
+                } else {
+                    _routesVersion = @"missing";
+                }
+            }
+        }
+    }
+routes_done:;
+
+    BOOL scanAll = (!changedKeys || changeSet.routesChanged);
+    NSMutableArray<JNFolderInfo *> *foldersToScan = [NSMutableArray array];
+    NSMutableSet<NSString *> *scannedFolderKeys = [NSMutableSet set];
+    for (JNFolderInfo *folder in _folders) {
+        if (scanAll || [changedKeys containsObject:folder.folderKey] || [changedParentKeys containsObject:folder.folderKey]) {
+            [foldersToScan addObject:folder];
+            [scannedFolderKeys addObject:folder.folderKey];
+        }
+    }
+    if (!foldersToScan.count && !changeSet.routesChanged) {
+        return changeSet;
+    }
+
+    NSMutableDictionary<NSString *, JNRecord *> *trackedByPathKey = [NSMutableDictionary dictionaryWithCapacity:_items.count];
+    NSMutableSet<NSString *> *seenIDs = [NSMutableSet setWithCapacity:_items.count];
+    for (JNRecord *rec in _items) {
+        NSString *pKey = canonicalPathKey(canonicalFilePath([self URLForRecord:rec]));
+        trackedByPathKey[pKey] = rec;
+        [seenIDs addObject:rec.identifier];
+    }
+
+    NSMutableSet<NSString *> *seenExistingIDs = [NSMutableSet set];
+    NSMutableArray<JNRecord *> *updated = [NSMutableArray array];
+    NSMutableArray<JNRecord *> *conflicted = [NSMutableArray array];
+    NSMutableSet<NSString *> *deletedConflictIDs = [NSMutableSet set];
+    NSMutableArray<NSMutableDictionary *> *discovered = [NSMutableArray array];
+
+    BOOL hasSync = (_syncRootURL != nil);
+
+    void (^scanFolder)(JNFolderInfo *) = ^(JNFolderInfo *folder) {
+        BOOL isDir = NO;
+        if (![NSFileManager.defaultManager fileExistsAtPath:folder.directoryURL.path isDirectory:&isDir] || !isDir) {
+            return;
+        }
+        NSArray<NSURL *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:folder.directoryURL
+            includingPropertiesForKeys:@[NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey, NSURLCreationDateKey, NSURLFileSizeKey]
+            options:NSDirectoryEnumerationSkipsHiddenFiles error:NULL];
+        if (!files) return;
+
+        const char *cInferred = cfg_infer_tag_for_folder(&_localConfig, hasSync ? &_sharedRoutes : NULL, folder.directoryURL.path.UTF8String, true);
+        NSString *inferredTag = cInferred ? [NSString stringWithUTF8String:cInferred] : nil;
+
+        for (NSURL *file in files) {
+            if (![file.pathExtension.lowercaseString isEqual:@"md"]) continue;
+            NSNumber *regular = nil, *symlink = nil;
+            if (![file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:NULL] ||
+                ![file getResourceValue:&symlink forKey:NSURLIsSymbolicLinkKey error:NULL]) continue;
+            if (!regular.boolValue || symlink.boolValue) continue;
+
+            NSString *filename = file.lastPathComponent;
+            NSString *stem = filename.stringByDeletingPathExtension;
+            NSNumber *size = nil;
+            [file getResourceValue:&size forKey:NSURLFileSizeKey error:NULL];
+            if (size && size.unsignedLongLongValue == 0) continue;
+
+            NSString *fileVer = version(file);
+            NSString *pKey = canonicalPathKey(canonicalFilePath(file));
+            JNRecord *existing = trackedByPathKey[pKey];
+
+            if (existing) {
+                [seenExistingIDs addObject:existing.identifier];
+                if ([fileVer isEqual:_versions[existing.identifier]]) {
+                    continue;
+                }
+                if (size.unsignedLongLongValue > 64 * 1024 * 1024) {
+                    BOOL dirty = isDirty ? isDirty(existing) : NO;
+                    if (dirty) {
+                        [conflicted addObject:existing];
+                    } else {
+                        _versions[existing.identifier] = fileVer;
+                        [_hashes removeObjectForKey:existing.identifier];
+                        ++existing.revision;
+                        [updated addObject:existing];
+                    }
+                    continue;
+                }
+                NSData *data = [NSData dataWithContentsOfURL:file];
+                if (!data || ![[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]) {
+                    BOOL dirty = isDirty ? isDirty(existing) : NO;
+                    if (dirty) {
+                        [conflicted addObject:existing];
+                    } else {
+                        _versions[existing.identifier] = fileVer;
+                        [_hashes removeObjectForKey:existing.identifier];
+                        ++existing.revision;
+                        [updated addObject:existing];
+                    }
+                    continue;
+                }
+                NSString *hash = sha256Hex(data);
+                if ([hash isEqual:_hashes[existing.identifier]]) {
+                    _versions[existing.identifier] = fileVer;
+                    continue;
+                }
+                MdDoc doc;
+                if (md_doc_parse(data.bytes, data.length, &doc) != MD_OK) {
+                    md_doc_free(&doc);
+                    continue;
+                }
+                NSString *rawTitle = doc.title ? [NSString stringWithUTF8String:doc.title] : @"";
+                NSString *rawBody = [[NSString alloc] initWithBytes:md_doc_body(&doc) length:doc.body_len encoding:NSUTF8StringEncoding] ?: @"";
+                if (!trimWhitespace(rawTitle).length && !trimWhitespace(rawBody).length) {
+                    md_doc_free(&doc);
+                    [seenExistingIDs removeObject:existing.identifier];
+                    continue;
+                }
+                BOOL dirty = isDirty ? isDirty(existing) : NO;
+                if (dirty) {
+                    [conflicted addObject:existing];
+                } else {
+                    populateRecordFromDoc(existing, &doc, existing.filename, inferredTag);
+                    existing.routeOrigin = folder.origin;
+                    existing.routeTag = inferredTag;
+                    existing.folderKey = folder.folderKey;
+                    _versions[existing.identifier] = fileVer;
+                    _hashes[existing.identifier] = hash;
+                    ++existing.revision;
+                    [updated addObject:existing];
+                }
+                md_doc_free(&doc);
+                continue;
+            }
+
+            if (size.unsignedLongLongValue > 64 * 1024 * 1024) {
+                [discovered addObject:[@{
+                    @"file": file,
+                    @"folder": folder,
+                    @"inferredTag": inferredTag ?: @"",
+                    @"fileVer": fileVer,
+                    @"stem": stem,
+                    @"oversized": @YES
+                } mutableCopy]];
+                continue;
+            }
+            NSData *data = [NSData dataWithContentsOfURL:file];
+            if (!data || ![[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]) {
+                [discovered addObject:[@{
+                    @"file": file,
+                    @"folder": folder,
+                    @"inferredTag": inferredTag ?: @"",
+                    @"fileVer": fileVer,
+                    @"stem": stem,
+                    @"invalidUTF8": @YES
+                } mutableCopy]];
+                continue;
+            }
+            MdDoc doc;
+            if (md_doc_parse(data.bytes, data.length, &doc) != MD_OK) {
+                md_doc_free(&doc);
+                continue;
+            }
+            NSString *rawTitle = doc.title ? [NSString stringWithUTF8String:doc.title] : @"";
+            NSString *rawBody = [[NSString alloc] initWithBytes:md_doc_body(&doc) length:doc.body_len encoding:NSUTF8StringEncoding] ?: @"";
+            if (!trimWhitespace(rawTitle).length && !trimWhitespace(rawBody).length) {
+                md_doc_free(&doc);
+                continue;
+            }
+            NSString *docID = (doc.id && doc.id[0]) ? ([NSString stringWithUTF8String:doc.id] ?: @"") : @"";
+            md_doc_free(&doc);
+            [discovered addObject:[@{
+                @"file": file,
+                @"folder": folder,
+                @"inferredTag": inferredTag ?: @"",
+                @"fileVer": fileVer,
+                @"hash": sha256Hex(data),
+                @"data": data,
+                @"stem": stem,
+                @"docID": docID
+            } mutableCopy]];
+        }
+    };
+
+    for (JNFolderInfo *folder in foldersToScan) {
+        scanFolder(folder);
+    }
+
+    /* Check if any tracked record in a scanned folder disappeared; if so, scan remaining folders
+       to catch cross-folder external moves cleanly. */
+    BOOL hasMissingInScanned = NO;
+    for (JNRecord *rec in _items) {
+        if ([scannedFolderKeys containsObject:rec.folderKey ?: @""] && ![seenExistingIDs containsObject:rec.identifier]) {
+            hasMissingInScanned = YES;
+            break;
+        }
+    }
+    if (hasMissingInScanned && scannedFolderKeys.count < _folders.count) {
+        for (JNFolderInfo *folder in _folders) {
+            if (![scannedFolderKeys containsObject:folder.folderKey]) {
+                [scannedFolderKeys addObject:folder.folderKey];
+                scanFolder(folder);
+            }
+        }
+    }
+
+    NSMutableArray<JNRecord *> *missingRecords = [NSMutableArray array];
+    for (JNRecord *rec in _items) {
+        if ([scannedFolderKeys containsObject:rec.folderKey ?: @""] && ![seenExistingIDs containsObject:rec.identifier]) {
+            [missingRecords addObject:rec];
+        }
+    }
+
+    NSMutableArray<JNRecord *> *removed = [NSMutableArray array];
+    for (JNRecord *rec in missingRecords) {
+        NSUInteger matchIdx = [discovered indexOfObjectPassingTest:^BOOL(NSMutableDictionary *entry, NSUInteger idx, BOOL *stop) {
+            (void)idx; (void)stop;
+            NSString *docID = entry[@"docID"];
+            return docID.length && [docID isEqual:rec.identifier];
+        }];
+        if (matchIdx != NSNotFound) {
+            NSMutableDictionary *entry = discovered[matchIdx];
+            [discovered removeObjectAtIndex:matchIdx];
+
+            JNFolderInfo *destFolder = entry[@"folder"];
+            NSURL *destFile = entry[@"file"];
+            NSString *inferred = entry[@"inferredTag"];
+            if (!inferred.length) inferred = nil;
+
+            BOOL dirty = isDirty ? isDirty(rec) : NO;
+            if (dirty) {
+                _pendingRelocations[rec.identifier] = @{
+                    @"folderURL": destFolder.directoryURL,
+                    @"filename": destFile.lastPathComponent,
+                    @"origin": @(destFolder.origin),
+                    @"routeTag": inferred ?: @"",
+                    @"folderKey": destFolder.folderKey
+                };
+                [conflicted addObject:rec];
+            } else {
+                NSData *data = entry[@"data"];
+                MdDoc doc;
+                if (data && md_doc_parse(data.bytes, data.length, &doc) == MD_OK) {
+                    populateRecordFromDoc(rec, &doc, destFile.lastPathComponent, inferred);
+                    md_doc_free(&doc);
+                }
+                rec.folderURL = destFolder.directoryURL;
+                rec.filename = destFile.lastPathComponent;
+                rec.routeOrigin = destFolder.origin;
+                rec.routeTag = inferred;
+                rec.folderKey = destFolder.folderKey;
+                _versions[rec.identifier] = entry[@"fileVer"];
+                if (entry[@"hash"]) _hashes[rec.identifier] = entry[@"hash"];
+                ++rec.revision;
+                [updated addObject:rec];
+            }
+        } else {
+            BOOL dirty = isDirty ? isDirty(rec) : NO;
+            if (dirty) {
+                [conflicted addObject:rec];
+                [deletedConflictIDs addObject:rec.identifier];
+            } else {
+                [_items removeObject:rec];
+                [_stateNotes removeObjectForKey:rec.identifier];
+                [_versions removeObjectForKey:rec.identifier];
+                [_hashes removeObjectForKey:rec.identifier];
+                [_pendingRelocations removeObjectForKey:rec.identifier];
+                [seenIDs removeObject:rec.identifier];
+                rec.persisted = NO;
+                [removed addObject:rec];
+            }
+        }
+    }
+
+    NSMutableArray<JNRecord *> *added = [NSMutableArray array];
+    for (NSMutableDictionary *entry in discovered) {
+        NSURL *file = entry[@"file"];
+        JNFolderInfo *folder = entry[@"folder"];
+        NSString *stem = entry[@"stem"];
+        NSString *inferred = entry[@"inferredTag"];
+        if (!inferred.length) inferred = nil;
+
+        if ([entry[@"oversized"] boolValue] || [entry[@"invalidUTF8"] boolValue]) {
+            NSString *candidateID = stem;
+            NSUInteger suffix = 2;
+            while ([seenIDs containsObject:candidateID]) {
+                candidateID = [NSString stringWithFormat:@"%@~%lu", stem, (unsigned long)suffix++];
+            }
+            [seenIDs addObject:candidateID];
+            JNRecord *rec = [JNRecord new];
+            rec.identifier = candidateID;
+            rec.filename = file.lastPathComponent;
+            rec.displayTitle = stem;
+            rec.persisted = YES;
+            rec.folderURL = folder.directoryURL;
+            rec.routeOrigin = folder.origin;
+            rec.routeTag = inferred;
+            rec.folderKey = folder.folderKey;
+            _versions[rec.identifier] = entry[@"fileVer"];
+            [_items addObject:rec];
+            [added addObject:rec];
+            continue;
+        }
+
+        NSData *data = entry[@"data"];
+        MdDoc doc;
+        if (!data || md_doc_parse(data.bytes, data.length, &doc) != MD_OK) {
+            if (data) md_doc_free(&doc);
+            continue;
+        }
+
+        NSString *docID = entry[@"docID"];
+        NSString *candidateID = docID.length ? docID : stem;
+        if (!candidateID.length || [seenIDs containsObject:candidateID]) {
+            candidateID = stem;
+            NSUInteger suffix = 2;
+            while ([seenIDs containsObject:candidateID]) {
+                candidateID = [NSString stringWithFormat:@"%@~%lu", stem, (unsigned long)suffix++];
+            }
+        }
+        [seenIDs addObject:candidateID];
+
+        JNRecord *record = [JNRecord new];
+        record.identifier = candidateID;
+        record.filename = file.lastPathComponent;
+        record.persisted = YES;
+        record.folderURL = folder.directoryURL;
+        record.routeOrigin = folder.origin;
+        record.routeTag = inferred;
+        record.folderKey = folder.folderKey;
+        record.settings = _stateNotes[candidateID] ? [_stateNotes[candidateID] mutableCopy] : [NSMutableDictionary dictionary];
+        populateRecordFromDoc(record, &doc, file.lastPathComponent, inferred);
+        NSUInteger createdDay = resolveCreatedDay(&doc, candidateID, file);
+        if (createdDay) record.createdDay = createdDay;
+        md_doc_free(&doc);
+
+        _versions[record.identifier] = entry[@"fileVer"];
+        _hashes[record.identifier] = entry[@"hash"];
+        [_items addObject:record];
+        [added addObject:record];
+    }
+
+    if (added.count > 0) {
+        [_items sortUsingComparator:^NSComparisonResult(JNRecord *a, JNRecord *b) {
+            return a.createdDay == b.createdDay
+                ? [b.identifier compare:a.identifier]
+                : (a.createdDay > b.createdDay ? NSOrderedAscending : NSOrderedDescending);
+        }];
+    }
+
+    changeSet.addedRecords = [added copy];
+    changeSet.updatedRecords = [updated copy];
+    changeSet.removedRecords = [removed copy];
+    changeSet.conflictedRecords = [conflicted copy];
+    changeSet.deletedConflictIDs = [deletedConflictIDs copy];
+    return changeSet;
+}
+
 - (BOOL)remove:(JNRecord *)record error:(NSError **)error {
     if (![version(_localConfigURL) isEqual:_stateVersion]) {
         return fail(error, @"Archive metadata changed outside Jotilla. Reload before removing notes.");
@@ -1118,8 +1720,11 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
     NSURL *url = [self URLForRecord:record];
     NSURL *trash = nil;
     BOOL trashedFile = NO;
+    NSString *pathKey = canonicalPathKey(canonicalFilePath(url));
     if ([NSFileManager.defaultManager fileExistsAtPath:url.path]) {
+        _selfDeletes[pathKey] = @(CFAbsoluteTimeGetCurrent());
         if (![NSFileManager.defaultManager trashItemAtURL:url resultingItemURL:&trash error:error]) {
+            [_selfDeletes removeObjectForKey:pathKey];
             return NO;
         }
         trashedFile = YES;
@@ -1129,12 +1734,15 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
     [_items removeObject:record];
     [_stateNotes removeObjectForKey:record.identifier];
     if (![self saveMetadata:error]) {
+        [_selfDeletes removeObjectForKey:pathKey];
         if (index != NSNotFound) [_items insertObject:record atIndex:index];
         if (savedNoteState) _stateNotes[record.identifier] = savedNoteState;
         if (trashedFile && trash) [NSFileManager.defaultManager moveItemAtURL:trash toURL:url error:NULL];
         return NO;
     }
     [_versions removeObjectForKey:record.identifier];
+    [_hashes removeObjectForKey:record.identifier];
+    [_pendingRelocations removeObjectForKey:record.identifier];
     record.persisted = NO;
     return YES;
 }

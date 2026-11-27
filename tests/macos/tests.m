@@ -1,6 +1,7 @@
 #import "../../src/macos/App.h"
 #import "../../src/macos/Search.h"
 #import "../../src/macos/MarkdownBridge.h"
+#import "../../src/macos/Watcher.h"
 #include <stdio.h>
 #include <sys/stat.h>
 
@@ -208,12 +209,159 @@ static void routingAndDualConfigChecks(void) {
     require([fm removeItemAtURL:base error:&error],"remove M4 routing test base directory");
 }
 
+static void pumpRunLoop(NSTimeInterval seconds) {
+    NSDate *end=[NSDate dateWithTimeIntervalSinceNow:seconds];
+    while(end.timeIntervalSinceNow>0) {
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+}
+
+static void watcherAndSyncConflictChecks(void) {
+    NSURL *base=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:[@"Jotilla-m5-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSURL *profile=[base URLByAppendingPathComponent:@"profile" isDirectory:YES];
+    NSURL *syncRoot=[base URLByAppendingPathComponent:@"CloudDrive" isDirectory:YES];
+    NSURL *clientADir=[syncRoot URLByAppendingPathComponent:@"Clienti/ClienteA/_notes" isDirectory:YES];
+    NSURL *clientBDir=[syncRoot URLByAppendingPathComponent:@"Clienti/ClienteB/_notes" isDirectory:YES];
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSError *error=nil;
+    require([fm createDirectoryAtURL:profile withIntermediateDirectories:YES attributes:nil error:&error] &&
+            [fm createDirectoryAtURL:syncRoot withIntermediateDirectories:YES attributes:nil error:&error] &&
+            [fm createDirectoryAtURL:clientADir withIntermediateDirectories:YES attributes:nil error:&error] &&
+            [fm createDirectoryAtURL:clientBDir withIntermediateDirectories:YES attributes:nil error:&error],"create M5 test directories");
+
+    JNStore *store=[[JNStore alloc] initWithLocalConfigURL:[profile URLByAppendingPathComponent:@"local_config.json"]
+                                         fallbackDirectory:[profile URLByAppendingPathComponent:@"notes" isDirectory:YES]
+                                                     error:&error];
+    require(store!=nil,"init M5 store");
+    BOOL detected=NO;
+    require([store setSyncRoot:syncRoot detectedExistingRoutes:&detected error:&error],"set M5 syncRoot");
+    require([store assignTag:@"cliente-a" toFolderURL:clientADir outOrigin:NULL error:&error],"assign #cliente-a");
+
+    /* 1. Hidden temp file atomic JNWrite leaves no .jotilla-tmp.* files */
+    NSURL *inboxDir=[syncRoot URLByAppendingPathComponent:@"Jotilla/Inbox" isDirectory:YES];
+    JNRecord *note=[store newRecord];
+    note.title=@"Watcher Base";
+    require([store save:note text:rich(@"Contenuto base") error:&error],"save base note");
+    NSArray<NSURL *> *inboxFiles=[fm contentsOfDirectoryAtURL:inboxDir includingPropertiesForKeys:nil options:0 error:&error];
+    for(NSURL *f in inboxFiles) {
+        require(![f.lastPathComponent hasPrefix:@".jotilla-tmp"],"no leftover .jotilla-tmp files after JNWrite");
+    }
+
+    /* 2. Self-write detection (save, identical-content rewrite with new ino/mtime, tag move, trash) */
+    JNExternalChangeSet *cs=[store reconcileExternalChangesAtPaths:nil isRecordDirty:nil error:&error];
+    require(cs!=nil && !cs.hasChanges,"reconcile right after own save produces zero changes");
+
+    NSURL *noteURL=[store URLForRecord:note];
+    NSData *exactBytes=[NSData dataWithContentsOfURL:noteURL];
+    require(JNWrite(exactBytes,noteURL,&error),"rewrite identical bytes with new ino/mtime");
+    cs=[store reconcileExternalChangesAtPaths:[NSSet setWithObject:noteURL.path] isRecordDirty:nil error:&error];
+    require(cs!=nil && !cs.hasChanges,"identical-content rewrite ignored by self-write hash check");
+    require([store save:note text:rich(@"Modifica locale dopo touch") error:&error],"save succeeds after identical-content metadata touch");
+
+    note.tags=@"cliente-a";
+    NSURL *oldInboxURL=[inboxDir URLByAppendingPathComponent:note.filename];
+    require([store save:note text:rich(@"Spostata in cliente-a") error:&error],"move note via tag");
+    NSURL *movedURL=[store URLForRecord:note];
+    cs=[store reconcileExternalChangesAtPaths:[NSSet setWithArray:@[oldInboxURL.path,movedURL.path]] isRecordDirty:nil error:&error];
+    require(cs!=nil && !cs.hasChanges,"self tag-move ignored by reconcile");
+
+    JNRecord *trashMe=[store newRecord];
+    trashMe.title=@"Da cestinare";
+    require([store save:trashMe text:rich(@"bye") error:&error],"save note to trash");
+    NSURL *trashURL=[store URLForRecord:trashMe];
+    require([store remove:trashMe error:&error],"trash note");
+    cs=[store reconcileExternalChangesAtPaths:[NSSet setWithObject:trashURL.path] isRecordDirty:nil error:&error];
+    require(cs!=nil && !cs.hasChanges,"self trash ignored by reconcile");
+
+    /* 3. External .md creation without frontmatter in routed folder -> addedRecords with inferred tag */
+    NSURL *aiFile=[clientADir URLByAppendingPathComponent:@"ai-notes.md"];
+    require(JNWrite([@"# Analisi AI\nGenerata da agente\n" dataUsingEncoding:NSUTF8StringEncoding],aiFile,&error),"write external AI .md");
+    cs=[store reconcileExternalChangesAtPaths:[NSSet setWithObject:aiFile.path] isRecordDirty:nil error:&error];
+    require(cs.addedRecords.count==1,"external .md detected as added");
+    JNRecord *aiRec=cs.addedRecords.firstObject;
+    require([aiRec.displayTitle isEqual:@"Analisi AI"] && [aiRec.tags isEqual:@"cliente-a"],"external .md infers tag and derived title");
+
+    /* 4. External edit on clean note -> updatedRecords */
+    NSUInteger prevRev=aiRec.revision;
+    require(JNWrite([@"# Analisi AI\nAggiornata da agente\n" dataUsingEncoding:NSUTF8StringEncoding],aiFile,&error),"external edit on clean note");
+    cs=[store reconcileExternalChangesAtPaths:[NSSet setWithObject:aiFile.path] isRecordDirty:^BOOL(JNRecord *r){ (void)r; return NO; } error:&error];
+    require(cs.updatedRecords.count==1 && cs.updatedRecords.firstObject==aiRec && aiRec.revision>prevRev,"clean note reports update and bumps revision");
+    require([[store read:aiRec error:&error].string containsString:@"Aggiornata da agente"],"clean note reads updated content");
+
+    /* 5. External edit on dirty note -> conflictedRecords, stale save blocked, forceSave / reloadRecord */
+    require(JNWrite([@"# Analisi AI\nVersione esterna v2\n" dataUsingEncoding:NSUTF8StringEncoding],aiFile,&error),"external edit on dirty note");
+    cs=[store reconcileExternalChangesAtPaths:[NSSet setWithObject:aiFile.path] isRecordDirty:^BOOL(JNRecord *r){ return r==aiRec; } error:&error];
+    require(cs.conflictedRecords.count==1 && cs.conflictedRecords.firstObject==aiRec && ![cs.deletedConflictIDs containsObject:aiRec.identifier],"dirty note reports modification conflict");
+    require(![store save:aiRec text:rich(@"Bozza locale") error:&error],"stale save blocked while conflict exists"); error=nil;
+    require([store forceSave:aiRec text:rich(@"Bozza locale vincente") error:&error],"forceSave overwrites external version");
+    require([[NSString stringWithContentsOfURL:aiFile encoding:NSUTF8StringEncoding error:&error] containsString:@"Bozza locale vincente"],"forceSave persisted local content");
+
+    require(JNWrite([@"# Analisi AI\nVersione esterna v3\n" dataUsingEncoding:NSUTF8StringEncoding],aiFile,&error),"external edit v3");
+    cs=[store reconcileExternalChangesAtPaths:[NSSet setWithObject:aiFile.path] isRecordDirty:^BOOL(JNRecord *r){ return r==aiRec; } error:&error];
+    require(cs.conflictedRecords.count==1,"dirty conflict detected again");
+    NSAttributedString *reloaded=[store reloadRecord:aiRec error:&error];
+    require([reloaded.string containsString:@"Versione esterna v3"],"reloadRecord loads external content");
+
+    /* 6. External deletion on clean vs dirty note */
+    require([fm removeItemAtURL:aiFile error:&error],"delete clean note externally");
+    cs=[store reconcileExternalChangesAtPaths:[NSSet setWithObject:aiFile.path] isRecordDirty:^BOOL(JNRecord *r){ (void)r; return NO; } error:&error];
+    require(cs.removedRecords.count==1 && ![store.records containsObject:aiRec],"clean external deletion removes record");
+
+    require([fm removeItemAtURL:movedURL error:&error],"delete dirty note externally");
+    cs=[store reconcileExternalChangesAtPaths:[NSSet setWithObject:movedURL.path] isRecordDirty:^BOOL(JNRecord *r){ return r==note; } error:&error];
+    require(cs.conflictedRecords.count==1 && [cs.deletedConflictIDs containsObject:note.identifier],"dirty external deletion reports deletedConflictID");
+    [store discardConflictedDeletedRecord:note];
+    require(![store.records containsObject:note],"discardConflictedDeletedRecord removes record");
+
+    /* 7. External routes.json update adding #cliente-b + note */
+    NSURL *routesFile=[syncRoot URLByAppendingPathComponent:@"Jotilla/routes.json"];
+    NSString *newRoutes=@"{\n  \"default\": \"Jotilla/Inbox\",\n  \"routes\": {\n    \"cliente-a\": \"Clienti/ClienteA/_notes\",\n    \"cliente-b\": \"Clienti/ClienteB/_notes\"\n  }\n}\n";
+    require(JNWrite([newRoutes dataUsingEncoding:NSUTF8StringEncoding],routesFile,&error),"update routes.json externally");
+    NSURL *bFile=[clientBDir URLByAppendingPathComponent:@"b-note.md"];
+    require(JNWrite([@"# Nota Cliente B\nContenuto B\n" dataUsingEncoding:NSUTF8StringEncoding],bFile,&error),"write note in newly added route folder");
+    cs=[store reconcileExternalChangesAtPaths:[NSSet setWithObject:routesFile.path] isRecordDirty:nil error:&error];
+    require(cs.routesChanged && cs.addedRecords.count==1 && [cs.addedRecords.firstObject.tags isEqual:@"cliente-b"],"external routes.json update indexes new route and note");
+
+    /* 8. Real JNWatcher FSEvents callback ignores .jotilla-tmp.* and fires on .md creation */
+    __block NSMutableSet<NSString *> *observed=[NSMutableSet set];
+    JNWatcher *watcher=[[JNWatcher alloc] initWithHandler:^(NSSet<NSString *> * _Nullable changedPaths) {
+        if (changedPaths) [observed unionSet:changedPaths];
+        else [observed addObject:@"*"];
+    }];
+    watcher.latency=0.05;
+    watcher.debounceInterval=0.1;
+    [watcher watchDirectories:@[inboxDir,clientADir,clientBDir,routesFile.URLByDeletingLastPathComponent]];
+    require(watcher.running,"JNWatcher started");
+    pumpRunLoop(0.25);
+    [observed removeAllObjects];
+
+    NSURL *hiddenTmp=[clientBDir URLByAppendingPathComponent:@".jotilla-tmp.123456"];
+    require([@"tmp" writeToURL:hiddenTmp atomically:NO encoding:NSUTF8StringEncoding error:&error],"write hidden tmp file");
+    pumpRunLoop(0.35);
+    require(observed.count==0,"JNWatcher ignores .jotilla-tmp.* hidden files");
+    [fm removeItemAtURL:hiddenTmp error:NULL];
+
+    NSURL *liveFile=[clientBDir URLByAppendingPathComponent:@"live-fs.md"];
+    require(JNWrite([@"# Live FSEvents\nTesto\n" dataUsingEncoding:NSUTF8StringEncoding],liveFile,&error),"write live .md file for FSEvents");
+    NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:4.0];
+    while(observed.count==0 && deadline.timeIntervalSinceNow>0) {
+        pumpRunLoop(0.05);
+    }
+    require(observed.count>0,"JNWatcher receives FSEvents notification for new .md file");
+    [watcher stop];
+    require(!watcher.running,"JNWatcher stops cleanly");
+
+    store=nil;
+    require([fm removeItemAtURL:base error:&error],"remove M5 test base directory");
+}
+
 int main(void) { @autoreleasepool {
         [NSApplication sharedApplication];
         emptyArchives();
         brandingProfiles();
         markdownBridgeChecks();
         routingAndDualConfigChecks();
+        watcherAndSyncConflictChecks();
         NSURL *root=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:[@"Jotilla-tests-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
         NSError *error=nil;
         JNStore *store=[[JNStore alloc] initWithDirectory:root error:&error];
