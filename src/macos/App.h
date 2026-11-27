@@ -31,6 +31,7 @@ FOUNDATION_EXPORT NSRect JNConstrainFrame(NSRect frame, NSRect visible);
 - (void)resolveConflictKeep:(nullable id)sender;
 - (void)resolveConflictClose:(nullable id)sender;
 - (void)showAtPointer:(BOOL)pointer activate:(BOOL)activate;
+- (void)toggleShortcutsHint:(nullable id)sender;
 - (void)fold:(nullable id)sender;
 - (void)tags:(nullable id)sender;
 - (void)chooseDate:(nullable id)sender;

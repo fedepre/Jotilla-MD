@@ -2,6 +2,7 @@
 #import "../../src/macos/Settings.h"
 #import "../../src/macos/Watcher.h"
 #import "../../src/macos/Palette.h"
+#import "../../src/macos/ShortcutsHint.h"
 #import "../../src/macos/Calendar.h"
 #import "../../src/macos/MarkdownBridge.h"
 #include <stdio.h>
@@ -528,6 +529,115 @@ static void fileWatcherAndConflictUIChecks(void) {
     [fm removeItemAtURL:base error:NULL];
 }
 
+static void shortcutsHintUIChecks(void) {
+    NSURL *root=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:[@"Jotilla-m6-ui-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSError *error=nil; JNApp *app=[JNApp new];
+    app.store=[[JNStore alloc] initWithDirectory:root error:&error];
+    check(app.store!=nil,"isolated M6 UI store");
+    [app installMenu];
+    [app newNote:nil];
+    JNNote *note=app.notes.allValues.firstObject;
+    [note showAtPointer:NO activate:YES];
+    pump(0.05);
+
+    /* 1. Titlebar buttons layout, ordering, and non-overlap across widths & fold */
+    NSView *bar=[note valueForKey:@"bar"];
+    NSButton *dateBtn=[note valueForKey:@"dateButton"];
+    NSButton *helpBtn=[note valueForKey:@"helpButton"];
+    NSButton *foldBtn=[note valueForKey:@"foldButton"];
+    NSButton *closeBtn=[note valueForKey:@"closeButton"];
+    check(bar.subviews.count==4 && dateBtn && helpBtn && foldBtn && closeBtn,"titlebar contains 4 buttons including ?");
+    check(dateBtn.tag==0 && helpBtn.tag==3 && foldBtn.tag==1 && closeBtn.tag==2,"titlebar button tags match expected roles");
+    check([helpBtn.accessibilityLabel isEqual:@"Keyboard shortcuts"],"help button has accessible label");
+    check(helpBtn.accessibilityHelp.length>0,"help button exposes shortcut summary for VoiceOver");
+    check(helpBtn.toolTip==nil,"help button avoids overlapping native tooltip");
+
+    const CGFloat testWidths[]={300, 180, 540};
+    for(NSUInteger i=0;i<sizeof(testWidths)/sizeof(testWidths[0]);++i) {
+        check([note resizeTo:NSMakeSize(testWidths[i],240)],"resize note for titlebar layout check");
+        [bar layoutSubtreeIfNeeded];
+        NSRect dr=dateBtn.frame, hr=helpBtn.frame, fr=foldBtn.frame, cr=closeBtn.frame;
+        check(!NSIntersectsRect(dr,hr) && !NSIntersectsRect(hr,fr) && !NSIntersectsRect(fr,cr),"titlebar buttons never overlap");
+        check(NSMaxX(dr)<=NSMinX(hr) && NSMaxX(hr)<=NSMinX(fr) && NSMaxX(fr)<=NSMinX(cr),"titlebar buttons ordered left-to-right");
+        check(fabs(NSMaxX(cr)-bar.bounds.size.width)<0.5,"close button stays flush to right edge");
+    }
+
+    [note resizeTo:NSMakeSize(300,240)];
+    [note showAtPointer:NO activate:YES];
+    pump(0.05);
+
+    /* 2. Hover enter shows hint without stealing focus from editor */
+    NSEvent *enterBtn=[NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:note.window.windowNumber context:nil eventNumber:0 trackingNumber:0 userData:NULL];
+    [helpBtn mouseEntered:enterBtn];
+    pump(0.2);
+    JNShortcutsHint *hint=[note valueForKey:@"shortcutsHint"];
+    check(hint!=nil && hint.visible && !hint.pinned,"hovering ? reveals shortcuts hint");
+    check(hint.window.parentWindow==note.window,"shortcuts hint attaches as child window");
+    NSScreen *screen=note.window.screen ?: NSScreen.mainScreen;
+    check(NSContainsRect(screen.visibleFrame,hint.window.frame),"shortcuts hint stays inside visible screen frame");
+    check(note.window.keyWindow && note.window.firstResponder==note.editor,"shortcuts hint does not steal focus from editor");
+
+    /* Verify shortcut summary covers all major categories */
+    for(NSString *tok in @[@"⌘B",@"⌘I",@"⌘U",@"⌘⇧X",@"⌘1",@"⌘L",@"⌘T",@"⌘D",@"⌘P",@"⌘N",@"⌘E",@"⌘F",@"⌘S",@"⌘R",@"⌘,"]) {
+        check([hint.summaryText containsString:tok],"shortcuts hint lists core shortcut");
+    }
+
+    capture(hint.window.contentView,@"shortcuts-hint.png");
+
+    /* 3. Moving pointer onto hint panel keeps it visible; exiting panel dismisses */
+    NSEvent *enterPanel=[NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:hint.window.windowNumber context:nil eventNumber:0 trackingNumber:0 userData:NULL];
+    NSEvent *exitBtn=[NSEvent enterExitEventWithType:NSEventTypeMouseExited location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:note.window.windowNumber context:nil eventNumber:0 trackingNumber:0 userData:NULL];
+    [hint.window.contentView mouseEntered:enterPanel];
+    [helpBtn mouseExited:exitBtn];
+    pump(0.25);
+    check(hint.visible,"hint remains visible while pointer hovers hint card");
+    NSEvent *exitPanel=[NSEvent enterExitEventWithType:NSEventTypeMouseExited location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:hint.window.windowNumber context:nil eventNumber:0 trackingNumber:0 userData:NULL];
+    [hint.window.contentView mouseExited:exitPanel];
+    pump(0.25);
+    check(!hint.visible && !hint.window.parentWindow,"hint hides after pointer exits panel");
+
+    /* 4. Clicking ? pins hint across hover-exit and toggles off on second click */
+    [helpBtn performClick:nil];
+    check(hint.visible && hint.pinned,"clicking ? pins shortcuts hint");
+    [helpBtn mouseExited:exitBtn];
+    pump(0.25);
+    check(hint.visible && hint.pinned,"pinned hint stays visible after hover exit");
+    [helpBtn performClick:nil];
+    check(!hint.visible && !hint.pinned,"second click on ? unpins and hides hint");
+
+    /* 5. Opening palette hides hint */
+    [helpBtn performClick:nil];
+    check(hint.visible,"hint visible before opening palette");
+    [note showPalette:nil];
+    check(!hint.visible,"opening palette hides shortcuts hint");
+    JNPalette *picker=[note valueForKey:@"picker"];
+    [picker cancel:nil];
+
+    /* 6. Fold hides hint and allows reopening while folded */
+    [helpBtn performClick:nil];
+    check(hint.visible,"hint visible before folding");
+    [note fold:nil];
+    check(!hint.visible && note.collapsed,"folding note hides active shortcuts hint");
+    [helpBtn performClick:nil];
+    check(hint.visible && NSContainsRect(screen.visibleFrame,hint.window.frame),"shortcuts hint can open while note is folded");
+    [note fold:nil];
+    check(!hint.visible && !note.collapsed,"unfolding note hides shortcuts hint");
+
+    /* 7. Bottom screen edge flips hint above titlebar */
+    NSRect nearBottom=note.window.frame;
+    nearBottom.origin.y=NSMinY(screen.visibleFrame)+4;
+    [note.window setFrame:nearBottom display:YES];
+    [helpBtn performClick:nil];
+    check(hint.visible && NSContainsRect(screen.visibleFrame,hint.window.frame),"near-bottom note flips hint inside visible frame");
+    check(NSMinY(hint.window.frame)>=NSMinY(note.window.frame),"flipped hint opens above bottom-edge note titlebar");
+
+    /* 8. Detaching note cleanly hides hint */
+    [note detach];
+    check(!hint.visible && !hint.window.parentWindow,"detaching note hides shortcuts hint");
+    [app.notes removeAllObjects];
+    [NSFileManager.defaultManager removeItemAtURL:root error:NULL];
+}
+
 static void profile(void) {
     NSURL *root=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
     [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -746,6 +856,7 @@ int main(void) { @autoreleasepool {
     markdownEditorChecks();
     routingAndSettingsUIChecks();
     fileWatcherAndConflictUIChecks();
+    shortcutsHintUIChecks();
     if(getenv("JOTILLA_PROFILE")) profile();
     printf("PASS: %u native UI checks.\n",checks);
 } return 0; }

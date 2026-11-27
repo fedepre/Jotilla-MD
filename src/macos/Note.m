@@ -1,5 +1,6 @@
 #import "App.h"
 #import "Palette.h"
+#import "ShortcutsHint.h"
 #import "Tags.h"
 #import "MarkdownBridge.h"
 #include <wchar.h>
@@ -61,14 +62,15 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
 @interface JNBarButton : NSButton
 @property(nonatomic) BOOL hovered, folded, assigned;
 @property(nonatomic, strong) NSColor *ink;
+@property(nonatomic, copy, nullable) void (^onHoverChanged)(BOOL hovered);
 @end
 @implementation JNBarButton { NSTrackingArea *_tracking; }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas]; if(_tracking) [self removeTrackingArea:_tracking];
     _tracking=[[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseEnteredAndExited|NSTrackingActiveAlways|NSTrackingInVisibleRect owner:self userInfo:nil]; [self addTrackingArea:_tracking];
 }
-- (void)mouseEntered:(NSEvent *)e { (void)e; _hovered=YES; self.needsDisplay=YES; }
-- (void)mouseExited:(NSEvent *)e { (void)e; _hovered=NO; self.needsDisplay=YES; }
+- (void)mouseEntered:(NSEvent *)e { (void)e; _hovered=YES; self.needsDisplay=YES; if(self.onHoverChanged) self.onHoverChanged(YES); }
+- (void)mouseExited:(NSEvent *)e { (void)e; _hovered=NO; self.needsDisplay=YES; if(self.onHoverChanged) self.onHoverChanged(NO); }
 - (void)drawRect:(NSRect)dirty {
     (void)dirty; if(_hovered) { [(self.tag==2 ? [NSColor colorWithSRGBRed:0.92 green:0.63 blue:0.59 alpha:1] : [_ink colorWithAlphaComponent:0.1]) setFill]; NSRectFill(self.bounds); }
     [(_hovered && self.tag==2 ? NSColor.blackColor : _ink) setStroke];
@@ -79,7 +81,16 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
         if(_assigned) [p appendBezierPathWithRect:NSMakeRect(13,12,3,3)];
     } else if(self.tag==1 && _folded) [p appendBezierPathWithRect:NSMakeRect(11,12,10,8)];
     else if(self.tag==1) { [p moveToPoint:NSMakePoint(11,16)]; [p lineToPoint:NSMakePoint(21,16)]; }
-    else { [p moveToPoint:NSMakePoint(12,12)]; [p lineToPoint:NSMakePoint(20,20)]; [p moveToPoint:NSMakePoint(20,12)]; [p lineToPoint:NSMakePoint(12,20)]; }
+    else if(self.tag==3) {
+        p.lineWidth=1.15; p.lineCapStyle=NSLineCapStyleRound; p.lineJoinStyle=NSLineJoinStyleRound;
+        [p moveToPoint:NSMakePoint(13.2,13.0)];
+        [p curveToPoint:NSMakePoint(16.0,10.5) controlPoint1:NSMakePoint(13.2,11.4) controlPoint2:NSMakePoint(14.4,10.5)];
+        [p curveToPoint:NSMakePoint(18.8,13.0) controlPoint1:NSMakePoint(17.6,10.5) controlPoint2:NSMakePoint(18.8,11.4)];
+        [p curveToPoint:NSMakePoint(16.0,16.0) controlPoint1:NSMakePoint(18.8,14.8) controlPoint2:NSMakePoint(16.0,14.8)];
+        [p lineToPoint:NSMakePoint(16.0,17.6)];
+        [_ink setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(15.2,19.7,1.6,1.6)] fill];
+    } else { [p moveToPoint:NSMakePoint(12,12)]; [p lineToPoint:NSMakePoint(20,20)]; [p moveToPoint:NSMakePoint(20,12)]; [p lineToPoint:NSMakePoint(12,20)]; }
     [p stroke];
 }
 @end
@@ -100,7 +111,7 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
 - (void)drawRect:(NSRect)dirty {
     [self.paper setFill]; NSRectFill(NSIntersectionRect(dirty,self.bounds));
     NSMutableParagraphStyle *style=[NSMutableParagraphStyle new]; style.lineBreakMode=NSLineBreakByTruncatingTail;
-    [self.caption drawInRect:NSMakeRect(36,7,MAX(0,self.bounds.size.width-106),22)
+    [self.caption drawInRect:NSMakeRect(36,7,MAX(0,self.bounds.size.width-138),22)
         withAttributes:@{NSFontAttributeName:JNFont(14,YES), NSForegroundColorAttributeName:self.ink, NSParagraphStyleAttributeName:style}];
     [NSColor.blackColor setFill]; NSRectFill(NSMakeRect(0,31,self.bounds.size.width,1));
 }
@@ -204,7 +215,8 @@ static const CGFloat kConflictBarHeight = 28.0;
     NSInteger _palette, _color;
     BOOL _saveFailed, _scrolling;
     JNPalette *_picker;
-    JNBarButton *_foldButton, *_dateButton;
+    JNShortcutsHint *_shortcutsHint;
+    JNBarButton *_foldButton, *_dateButton, *_helpButton, *_closeButton;
     NSTextStorage *_measureText;
     NSLayoutManager *_measureLayout;
     NSTextContainer *_measureContainer;
@@ -245,14 +257,35 @@ static const CGFloat kConflictBarHeight = 28.0;
     _bar = [[JNBar alloc] initWithFrame:NSMakeRect(0,height-32,width,32)];
     _bar.note = self; _bar.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
     [panel.contentView addSubview:_bar];
-    NSArray *actions = @[NSStringFromSelector(@selector(chooseDate:)),NSStringFromSelector(@selector(fold:)),NSStringFromSelector(@selector(close))];
-    for (NSUInteger i=0; i<3; ++i) {
-        JNBarButton *button = [[JNBarButton alloc] initWithFrame:NSMakeRect(i==0 ? 0 : width-(3-i)*32,0,32,32)];
-        button.target=self; button.action=NSSelectorFromString(actions[i]); button.tag=(NSInteger)i; button.bordered=NO;
-        button.autoresizingMask = i==0 ? NSViewMaxXMargin : NSViewMinXMargin;
-        button.toolTip = @[@"Assign a day",@"Fold or expand",@"Close and keep in archive"][i];
-        [button setAccessibilityLabel:button.toolTip]; [_bar addSubview:button];
-        if(i==0) _dateButton=button; if(i==1) _foldButton=button;
+    NSArray *actions = @[NSStringFromSelector(@selector(chooseDate:)),NSStringFromSelector(@selector(toggleShortcutsHint:)),NSStringFromSelector(@selector(fold:)),NSStringFromSelector(@selector(close))];
+    NSInteger tags[] = {0, 3, 1, 2};
+    CGFloat xs[] = {0, width - 96, width - 64, width - 32};
+    NSArray *tips = @[@"Assign a day", NSNull.null, @"Fold or expand", @"Close and keep in archive"];
+    NSArray *a11yLabels = @[@"Assign a day", @"Keyboard shortcuts", @"Fold or expand", @"Close and keep in archive"];
+    for (NSUInteger i = 0; i < 4; ++i) {
+        JNBarButton *button = [[JNBarButton alloc] initWithFrame:NSMakeRect(xs[i], 0, 32, 32)];
+        button.target = self;
+        button.action = NSSelectorFromString(actions[i]);
+        button.tag = tags[i];
+        button.bordered = NO;
+        button.autoresizingMask = i == 0 ? NSViewMaxXMargin : NSViewMinXMargin;
+        if (tips[i] != NSNull.null) button.toolTip = tips[i];
+        [button setAccessibilityLabel:a11yLabels[i]];
+        if (tags[i] == 3) {
+            [button setAccessibilityHelp:[JNShortcutsHint accessibilitySummary]];
+            __weak JNNote *weakSelf = self;
+            button.onHoverChanged = ^(BOOL hovered) {
+                [weakSelf helpButtonHoverChanged:hovered];
+            };
+            _helpButton = button;
+        } else if (tags[i] == 0) {
+            _dateButton = button;
+        } else if (tags[i] == 1) {
+            _foldButton = button;
+        } else if (tags[i] == 2) {
+            _closeButton = button;
+        }
+        [_bar addSubview:button];
     }
     _conflictBar = [[JNConflictBar alloc] initWithFrame:NSMakeRect(1, height - 32 - kConflictBarHeight, width - 2, kConflictBarHeight)];
     _conflictBar.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
@@ -310,12 +343,35 @@ static const CGFloat kConflictBarHeight = 28.0;
     _ready = YES; _layoutDirty = fresh;
     return self;
 }
-- (void)dealloc { [_saveTimer invalidate]; }
+- (void)dealloc { [_saveTimer invalidate]; [_shortcutsHint hide]; }
 - (void)detach {
+    [_shortcutsHint hide];
     [_picker close];
     _ready = NO; [_saveTimer invalidate]; _saveTimer = nil;
     [_editor.undoManager removeAllActions]; _editor.delegate = nil; self.window.delegate = nil;
     [self.window orderOut:nil];
+}
+- (NSRect)helpButtonScreenRect {
+    if (!_helpButton || !self.window) return NSZeroRect;
+    NSRect winRect = [_helpButton convertRect:_helpButton.bounds toView:nil];
+    return [self.window convertRectToScreen:winRect];
+}
+- (JNShortcutsHint *)ensureShortcutsHint {
+    if (!_shortcutsHint) _shortcutsHint = [[JNShortcutsHint alloc] initWithNote:self];
+    return _shortcutsHint;
+}
+- (void)helpButtonHoverChanged:(BOOL)hovered {
+    if (!_ready) return;
+    if (hovered) {
+        [[self ensureShortcutsHint] noteButtonHoverChanged:YES anchorRect:[self helpButtonScreenRect]];
+    } else {
+        [_shortcutsHint noteButtonHoverChanged:NO anchorRect:[self helpButtonScreenRect]];
+    }
+}
+- (void)toggleShortcutsHint:(id)sender {
+    (void)sender;
+    if (!_ready) return;
+    [[self ensureShortcutsHint] togglePinnedRelativeToRect:[self helpButtonScreenRect]];
 }
 - (void)layoutContentViews {
     NSView *content = self.window.contentView;
@@ -443,10 +499,10 @@ static const CGFloat kConflictBarHeight = 28.0;
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)notification { (void)notification; if (_ready) [self.app rememberNote:self]; }
-- (void)windowDidResignKey:(NSNotification *)notification { (void)notification; if(_ready && !_externalConflict) { NSError *error=nil; if(![self flush:&error]) JNError(error); } }
-- (void)windowDidChangeScreen:(NSNotification *)notification { (void)notification; [_picker close]; }
-- (void)windowDidResize:(NSNotification *)notification { (void)notification; [self layoutContentViews]; [self geometryChanged]; }
-- (void)windowDidMove:(NSNotification *)notification { (void)notification; [self geometryChanged]; }
+- (void)windowDidResignKey:(NSNotification *)notification { (void)notification; [_shortcutsHint hide]; if(_ready && !_externalConflict) { NSError *error=nil; if(![self flush:&error]) JNError(error); } }
+- (void)windowDidChangeScreen:(NSNotification *)notification { (void)notification; [_shortcutsHint hide]; [_picker close]; }
+- (void)windowDidResize:(NSNotification *)notification { (void)notification; [_shortcutsHint hide]; [self layoutContentViews]; [self geometryChanged]; }
+- (void)windowDidMove:(NSNotification *)notification { (void)notification; [_shortcutsHint hide]; [self geometryChanged]; }
 - (void)geometryChanged { if (_ready) { _layoutDirty = YES; [self schedule]; } }
 - (void)populateSettingsFromWindow {
     NSRect frame = self.window.frame;
@@ -613,7 +669,7 @@ static const CGFloat kConflictBarHeight = 28.0;
 }
 - (void)close { if ([self windowShouldClose:self.window]) [self.window close]; }
 - (void)fold:(id)sender {
-    (void)sender; NSRect f = self.window.frame;
+    (void)sender; [_shortcutsHint hide]; NSRect f = self.window.frame;
     if (!_collapsed) _expandedHeight = f.size.height;
     CGFloat height = _collapsed ? _expandedHeight : 32;
     f.origin.y += f.size.height-height; f.size.height = height; _collapsed = !_collapsed;
@@ -1147,7 +1203,7 @@ static const CGFloat kConflictBarHeight = 28.0;
     [_editor scrollRangeToVisible:_editor.selectedRange];
 }
 - (void)showPalette:(id)sender {
-    [_picker close]; _picker=[[JNPalette alloc] initWithNote:self];
+    [_shortcutsHint hide]; [_picker close]; _picker=[[JNPalette alloc] initWithNote:self];
     NSPoint point=[sender isKindOfClass:NSEvent.class] ? [self.window convertPointToScreen:[sender locationInWindow]] : NSMakePoint(NSMidX(self.window.frame),NSMaxY(self.window.frame)-80);
     [_picker showAtPoint:point];
 }
