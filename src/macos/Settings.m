@@ -215,14 +215,13 @@
 
     NSError *error = nil;
     BOOL detected = NO;
-    if (![self.app.store setSyncRoot:panel.URL detectedExistingRoutes:&detected error:&error]) {
+    if (![self.app applySyncRoot:panel.URL detectedExistingRoutes:&detected error:&error]) {
         JNError(error);
         return;
     }
     _statusLabel.stringValue = detected
         ? @"Detected existing routes.json — loaded shared folders and notes."
         : @"Sync root configured (Inbox created at Jotilla/Inbox).";
-    [self.app didUpdateRoutes];
     [self refresh];
 }
 
@@ -278,7 +277,11 @@
     if (origin == JNRouteOriginLocal) {
         NSAlert *alert = [NSAlert new];
         alert.messageText = @"Local folder (not synced)";
-        alert.informativeText = @"Questa cartella è locale e non verrà sincronizzata sugli altri dispositivi.\n\nThis folder is outside your sync root and will be saved only on this Mac in local_config.json.";
+        if (store.syncRootURL) {
+            alert.informativeText = [NSString stringWithFormat:@"Questa cartella è fuori dalla Sync Root configurata:\n%@\n\nVerrà salvata solo su questo Mac in local_config.json.", store.syncRootURL.path];
+        } else {
+            alert.informativeText = @"Questa cartella è locale e non verrà sincronizzata sugli altri dispositivi.\n\nThis folder is outside your sync root and will be saved only on this Mac in local_config.json.";
+        }
         [alert addButtonWithTitle:@"Use Local Folder"];
         [alert addButtonWithTitle:@"Cancel"];
         if ([alert runModal] != NSAlertFirstButtonReturn) return NO;

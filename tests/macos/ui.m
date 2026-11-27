@@ -371,6 +371,33 @@ static void routingAndSettingsUIChecks(void) {
     search.stringValue=@"";
     [browser refresh];
 
+    /* Regression: open note created BEFORE adding a route must rebind cleanly and not duplicate on Cmd+T */
+    NSURL *preDir=[syncRoot URLByAppendingPathComponent:@"Clienti/PreExisting" isDirectory:YES];
+    [fm createDirectoryAtURL:preDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    [app newNote:nil];
+    JNNote *preNote=nil;
+    for(JNNote *n in app.notes.allValues) if(n!=note) preNote=n;
+    check(preNote!=nil,"create note before adding route");
+    [preNote.editor insertText:@"Nota preesistente" replacementRange:NSMakeRange(0,0)];
+    check([preNote flush:&error],"save pre-existing note to Inbox");
+    NSUInteger countBefore=app.store.records.count;
+    NSURL *preInboxFile=[[syncRoot URLByAppendingPathComponent:@"Jotilla/Inbox" isDirectory:YES] URLByAppendingPathComponent:preNote.record.filename];
+    check([fm fileExistsAtPath:preInboxFile.path],"pre-existing note saved to Inbox");
+
+    check([settings assignTag:@"preexisting" toFolderURL:preDir],"assign #preexisting route while note is already open");
+    answerAlert(@"Save",^(NSWindow *w){ NSTokenField *field=(NSTokenField *)findView(w.contentView,NSTokenField.class); field.objectValue=@[@"preexisting"]; });
+    [preNote showAtPointer:NO activate:YES];
+    check([NSApp.mainMenu performKeyEquivalent:key(preNote.window,@"t",17,NSEventModifierFlagCommand)],"Cmd+T moves pre-existing open note");
+    NSURL *preMovedFile=[preDir URLByAppendingPathComponent:preNote.record.filename];
+    check([fm fileExistsAtPath:preMovedFile.path] && ![fm fileExistsAtPath:preInboxFile.path],"pre-existing note physically moved to PreExisting");
+    check(app.store.records.count==countBefore,"no ghost duplicate record created after route addition + Cmd+T");
+    [browser refresh];
+    pump(0.05);
+    modes.selectedSegment=0;
+    [browser sidebarMode:modes];
+    pump(0.05);
+    check([[browser valueForKey:@"results"] count]==countBefore,"explorer shows exact note count without ghost duplicate");
+
     [settings.window orderOut:nil];
     for(JNNote *n in app.notes.allValues) [n detach];
     [browser.window orderOut:nil];

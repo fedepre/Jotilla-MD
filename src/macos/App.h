@@ -24,6 +24,7 @@ FOUNDATION_EXPORT NSRect JNConstrainFrame(NSRect frame, NSRect visible);
 - (void)toggleScrolling:(nullable id)sender;
 - (nullable instancetype)initWithRecord:(JNRecord *)record app:(JNApp *)app fresh:(BOOL)fresh error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)flush:(NSError * _Nullable * _Nullable)error;
+- (void)rebindRecord:(JNRecord *)record;
 - (BOOL)reloadFromStore:(NSError * _Nullable * _Nullable)error;
 - (void)notifyExternalConflictDeleted:(BOOL)deleted;
 - (void)resolveConflictReload:(nullable id)sender;
@@ -77,6 +78,9 @@ FOUNDATION_EXPORT NSRect JNConstrainFrame(NSRect frame, NSRect visible);
 - (void)chooseArchive:(nullable id)sender;
 - (void)showSettings:(nullable id)sender;
 - (BOOL)applySyncRoot:(nullable NSURL *)syncRootURL error:(NSError * _Nullable * _Nullable)error;
+- (BOOL)applySyncRoot:(nullable NSURL *)syncRootURL
+    detectedExistingRoutes:(nullable BOOL *)outDetected
+                     error:(NSError * _Nullable * _Nullable)error;
 - (void)didUpdateRoutes;
 - (void)reload:(nullable id)sender;
 - (void)handleExternalFileChanges:(nullable NSSet<NSString *> *)changedPaths;

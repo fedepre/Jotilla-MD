@@ -357,9 +357,15 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     JNActivate(); [_settings showWindow:nil];
 }
 - (BOOL)applySyncRoot:(NSURL *)syncRootURL error:(NSError **)error {
+    return [self applySyncRoot:syncRootURL detectedExistingRoutes:NULL error:error];
+}
+- (BOOL)applySyncRoot:(NSURL *)syncRootURL
+    detectedExistingRoutes:(BOOL *)outDetected
+                     error:(NSError **)error {
     if (![self flush:error]) return NO;
     BOOL detected=NO;
     if (![self.store setSyncRoot:syncRootURL detectedExistingRoutes:&detected error:error]) return NO;
+    if (outDetected) *outDetected=detected;
     for (JNNote *note in self.notes.allValues) [note detach];
     [self.notes removeAllObjects];
     [_browser invalidate];
@@ -370,6 +376,18 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     return YES;
 }
 - (void)didUpdateRoutes {
+    NSMutableDictionary<NSString *, JNRecord *> *byID=[NSMutableDictionary dictionaryWithCapacity:self.store.records.count];
+    for (JNRecord *rec in self.store.records) {
+        byID[rec.identifier]=rec;
+    }
+    for (JNNote *note in self.notes.allValues) {
+        JNRecord *fresh=byID[note.record.identifier];
+        if (fresh) {
+            [note rebindRecord:fresh];
+        } else if (!note.record.persisted) {
+            note.record.folderURL=self.store.directory;
+        }
+    }
     [_browser invalidate];
     [_settings refresh];
     [self updateWatcher];

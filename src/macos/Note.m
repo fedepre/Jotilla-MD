@@ -476,6 +476,14 @@ static const CGFloat kConflictBarHeight = 28.0;
     if (ok) { BOOL changed = _dirty; _dirty = _layoutDirty = NO; [self applyTheme]; if (changed) [self.app changedRecord:_record]; }
     return ok;
 }
+- (void)rebindRecord:(JNRecord *)record {
+    _record = record;
+    if (!_dirty) {
+        _palette = bounded(record.settings[@"palette"], _palette, 0, PALETTE_COUNT - 1);
+        _color = bounded(record.settings[@"color"], _color, 0, PALETTE_SIZES[_palette] - 1);
+    }
+    [self applyTheme];
+}
 - (BOOL)reloadFromStore:(NSError **)error {
     NSAttributedString *text = [self.app.store reloadRecord:_record error:error];
     if (!text) return NO;

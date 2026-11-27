@@ -1231,7 +1231,12 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
     }
     md_doc_free(&titleDoc);
 
-    if (![_items containsObject:record]) [_items addObject:record];
+    NSUInteger existingIdx = [_items indexOfObjectPassingTest:^BOOL(JNRecord *item, NSUInteger idx, BOOL *stop) {
+        (void)idx; (void)stop;
+        return [item.identifier isEqual:record.identifier];
+    }];
+    if (existingIdx == NSNotFound) [_items addObject:record];
+    else if (_items[existingIdx] != record) _items[existingIdx] = record;
 
     NSMutableDictionary<NSString *, NSString *> *uiState = uiStateFromSettings(record.settings);
     if (uiState.count) {
