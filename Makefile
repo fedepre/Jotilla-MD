@@ -9,7 +9,7 @@ CFLAGS := $(COMMON) -std=c17
 OBJCFLAGS := $(COMMON) -fobjc-arc -fblocks
 FRAMEWORKS := -framework AppKit -framework Carbon -framework ServiceManagement -framework QuartzCore
 CORE := src/date.c src/colors.c
-CORE_C := src/core/md_doc.c src/core/md_format.c
+CORE_C := src/core/md_doc.c src/core/md_format.c src/core/json_lite.c src/core/config_routes.c
 MAC := $(filter-out src/macos/main.m,$(wildcard src/macos/*.m))
 CORE_OBJECTS := $(CORE_C:%.c=$(OUT)/%.o)
 OBJECTS := $(CORE:%.c=$(OUT)/%.o) $(CORE_OBJECTS) $(MAC:%.m=$(OUT)/%.o)
@@ -51,8 +51,12 @@ test: $(OUT)/jotilla-tests
 $(OUT)/jotilla-core-tests: $(CORE_OBJECTS) $(OUT)/tests/core/test_core.o
 	$(CC) $(CFLAGS) $^ -o $@
 
-test-core: $(OUT)/jotilla-core-tests
+$(OUT)/jotilla-config-tests: $(CORE_OBJECTS) $(OUT)/tests/core/test_config_routes.o
+	$(CC) $(CFLAGS) $^ -o $@
+
+test-core: $(OUT)/jotilla-core-tests $(OUT)/jotilla-config-tests
 	$(OUT)/jotilla-core-tests
+	$(OUT)/jotilla-config-tests
 
 $(OUT)/jotilla-ui-tests: $(OBJECTS) $(OUT)/tests/macos/ui.o
 	$(CC) $(COMMON) $^ $(FRAMEWORKS) -o $@
@@ -80,4 +84,4 @@ universal:
 package: universal
 	SIGN_IDENTITY="$(SIGN_IDENTITY)" sh tools/macos/package.sh
 
--include $(OBJECTS:.o=.d) $(CORE_OBJECTS:.o=.d) $(OUT)/src/macos/main.d $(OUT)/tests/macos/tests.d $(OUT)/tests/macos/ui.d $(OUT)/tests/core/test_core.d
+-include $(OBJECTS:.o=.d) $(CORE_OBJECTS:.o=.d) $(OUT)/src/macos/main.d $(OUT)/tests/macos/tests.d $(OUT)/tests/macos/ui.d $(OUT)/tests/core/test_core.d $(OUT)/tests/core/test_config_routes.d
