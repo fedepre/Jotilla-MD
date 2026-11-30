@@ -244,7 +244,7 @@ static const JNShortcutItem kRightShortcuts[] = {
     panel.hasShadow = YES;
     panel.level = NSPopUpMenuWindowLevel;
     panel.releasedWhenClosed = NO;
-    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenNone;
 
     _content = [[JNShortcutsContentView alloc] initWithFrame:NSMakeRect(0, 0, kHintWidth, kHintHeight)];
     _content.hint = self;

@@ -5,6 +5,12 @@
 #include <stdio.h>
 #include <sys/stat.h>
 
+@interface JNBrowser (SidebarTests)
+- (void)sidebarMode:(id)sender;
+- (void)updateSidebarHoverRow:(NSInteger)row immediate:(BOOL)immediate;
+- (void)hideSidebarTooltip;
+@end
+
 static unsigned checks;
 static void require(BOOL condition, const char *message) {
     ++checks;
@@ -70,6 +76,27 @@ static void markdownBridgeChecks(void) {
     NSAttributedString *cbAttr = JNMarkdownToAttributedString(cbSrc, strlen(cbSrc), NSColor.blackColor);
     NSString *cbOut = JNAttributedStringToMarkdown(cbAttr);
     require([cbOut isEqual:@"- [x] done\n- [x] ~~explicit~~\n  - [ ] sub\n"], "checkbox round-trip preserves checked without spurious strike");
+
+    /* Verify nested <u> + * + ** round-trip preserves clean rendered text & styles */
+    const char *interSrc = "- [ ] *<u>**in nomi dei file che genera hanno la data e va bene, possiamo** inserisce **anche il titolo della nota?**</u>*\n";
+    NSAttributedString *interAttr = JNMarkdownToAttributedString(interSrc, strlen(interSrc), NSColor.blackColor);
+    require(![interAttr.string containsString:@"<u>"] && ![interAttr.string containsString:@"</u>"] && ![interAttr.string containsString:@"*"],
+            "nested italic+underline+bold leaves no raw markup markers");
+    NSRange boldPart1 = [interAttr.string rangeOfString:@"possiamo"];
+    NSRange midPart = [interAttr.string rangeOfString:@"inserisce"];
+    NSRange boldPart2 = [interAttr.string rangeOfString:@"nota?"];
+    require(boldPart1.location != NSNotFound && midPart.location != NSNotFound && boldPart2.location != NSNotFound, "rendered text preserves all words");
+    require([interAttr.string rangeOfString:@"possiamo inserisce"].location != NSNotFound, "spaces preserved between bold and non-bold spans");
+    uint8_t st1 = [(interAttr ? [interAttr attribute:JNInlineStyleAttributeName atIndex:boldPart1.location effectiveRange:NULL] : @0) unsignedCharValue];
+    uint8_t stMid = [(interAttr ? [interAttr attribute:JNInlineStyleAttributeName atIndex:midPart.location effectiveRange:NULL] : @0) unsignedCharValue];
+    uint8_t st2 = [(interAttr ? [interAttr attribute:JNInlineStyleAttributeName atIndex:boldPart2.location effectiveRange:NULL] : @0) unsignedCharValue];
+    require(st1 == (MD_STYLE_BOLD | MD_STYLE_ITALIC | MD_STYLE_UNDERLINE), "first part is bold+italic+underline");
+    require(stMid == (MD_STYLE_ITALIC | MD_STYLE_UNDERLINE), "middle part is italic+underline only");
+    require(st2 == (MD_STYLE_BOLD | MD_STYLE_ITALIC | MD_STYLE_UNDERLINE), "last part is bold+italic+underline");
+    NSAttributedString *interRT = JNMarkdownToAttributedString(JNAttributedStringToMarkdown(interAttr).UTF8String,
+                                                               strlen(JNAttributedStringToMarkdown(interAttr).UTF8String),
+                                                               NSColor.blackColor);
+    require([interRT.string isEqualToString:interAttr.string], "nested italic+underline+bold attributed string survives serialize+reparse");
 
     /* Verify color mapping. */
     require([JNColorNameForPalette(0, 0) isEqual:@"yellow"] && [JNColorNameForPalette(0, 5) isEqual:@"orange"], "pastel color names");
@@ -195,6 +222,37 @@ static void routingAndDualConfigChecks(void) {
     require([localJSON containsString:@"\"window_state\""] && [localJSON containsString:@"\"open\": true"] && [localJSON containsString:@"\"w\": 360"],"local_config.json serializes window_state");
     require(![localJSON containsString:@"\"palette\""],"palette/color stay in YAML frontmatter, not local_config.json");
 
+    /* Existing note tagged #jotilla-fork before route creation relocates immediately when route is assigned */
+    JNRecord *preTagged=[store newRecord];
+    preTagged.title=@"Bug jotilla-fork";
+    preTagged.tags=@"jotilla-fork";
+    require([store save:preTagged text:rich(@"Nota già taggata prima della rotta") error:&error],"save pre-tagged note in Inbox");
+    NSURL *preTaggedInbox=[inboxDir URLByAppendingPathComponent:preTagged.filename];
+    require([fm fileExistsAtPath:preTaggedInbox.path] && preTagged.routeOrigin==JNRouteOriginDefault,"pre-tagged note starts in Inbox");
+
+    NSURL *jotillaDir=[syncRoot URLByAppendingPathComponent:@"Progetti/JotillaFork" isDirectory:YES];
+    NSUInteger movedCount=0;
+    require([store assignTag:@"jotilla-fork" toFolderURL:jotillaDir outOrigin:&assignedOrigin movedCount:&movedCount error:&error] && assignedOrigin==JNRouteOriginShared,"assign #jotilla-fork route");
+    require(movedCount==1,"assignTag reports 1 relocated note");
+    JNRecord *relocatedPre=nil;
+    for(JNRecord *r in store.records) if([r.identifier isEqual:preTagged.identifier]) relocatedPre=r;
+    require(relocatedPre!=nil && relocatedPre.routeOrigin==JNRouteOriginShared && [relocatedPre.folderURL.lastPathComponent isEqual:@"JotillaFork"],"relocated record points to JotillaFork");
+    require([fm fileExistsAtPath:[jotillaDir URLByAppendingPathComponent:relocatedPre.filename].path] && ![fm fileExistsAtPath:preTaggedInbox.path],"pre-tagged note physically moved to JotillaFork");
+
+    /* Collision-safe relocation when destination already contains a file with the same name */
+    NSURL *collideDir=[syncRoot URLByAppendingPathComponent:@"Progetti/CollideTarget" isDirectory:YES];
+    require([fm createDirectoryAtURL:collideDir withIntermediateDirectories:YES attributes:nil error:&error],"create collision target folder");
+    NSURL *existingTarget=[collideDir URLByAppendingPathComponent:@"same-file.md"];
+    require(JNWrite([@"---\nid: target-existing\ntitle: Target\ntags: [collide-tag]\n---\n\nEsistente\n" dataUsingEncoding:NSUTF8StringEncoding],existingTarget,&error),"write existing file in collision target");
+    NSURL *inboxCollider=[inboxDir URLByAppendingPathComponent:@"same-file.md"];
+    require(JNWrite([@"---\nid: inbox-moving\ntitle: Moving\ntags: [collide-tag]\n---\n\nIn arrivo\n" dataUsingEncoding:NSUTF8StringEncoding],inboxCollider,&error),"write colliding file in Inbox");
+    require([store reload:&error],"reload detects colliding Inbox note");
+    NSUInteger collideMoved=0;
+    require([store assignTag:@"collide-tag" toFolderURL:collideDir outOrigin:NULL movedCount:&collideMoved error:&error] && collideMoved==1,"assign #collide-tag relocates colliding note");
+    JNRecord *movedCollider=nil;
+    for(JNRecord *r in store.records) if([r.identifier isEqual:@"inbox-moving"]) movedCollider=r;
+    require(movedCollider!=nil && ![movedCollider.filename isEqual:@"same-file.md"] && [fm fileExistsAtPath:existingTarget.path] && [fm fileExistsAtPath:[collideDir URLByAppendingPathComponent:movedCollider.filename].path] && ![fm fileExistsAtPath:inboxCollider.path],"collision-safe relocation preserves both notes");
+
     /* Second device onboarding: fresh profile detects routes.json and loads all shared notes */
     store=nil;
     NSURL *cfg2=[profileMac2 URLByAppendingPathComponent:@"local_config.json"];
@@ -203,7 +261,7 @@ static void routingAndDualConfigChecks(void) {
     require(store2!=nil,"init second device store");
     BOOL detected2=NO;
     require([store2 setSyncRoot:syncRoot detectedExistingRoutes:&detected2 error:&error] && detected2,"second device detects existing routes.json");
-    require(store2.records.count>=4 && store2.folders.count>=3,"second device loads all shared folders and notes immediately");
+    require(store2.records.count>=7 && store2.folders.count>=5,"second device loads all shared folders and notes immediately");
 
     store2=nil;
     require([fm removeItemAtURL:base error:&error],"remove M4 routing test base directory");
@@ -355,6 +413,220 @@ static void watcherAndSyncConflictChecks(void) {
     require([fm removeItemAtURL:base error:&error],"remove M5 test base directory");
 }
 
+static void titleFilenameChecks(void) {
+    NSURL *root = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:[@"Jotilla-fn-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSError *error = nil;
+    JNStore *store = [[JNStore alloc] initWithDirectory:root error:&error];
+    require(store != nil, "init title-filename test store");
+
+    /* 1. Frontmatter title -> YYYYMMDD - Title.md */
+    JNRecord *r1 = [store newRecord];
+    NSString *d1 = [r1.identifier substringToIndex:8];
+    r1.title = @"Piano Q4";
+    require([store save:r1 text:rich(@"Contenuto piano") error:&error], "save note with frontmatter title");
+    NSString *expected1 = [NSString stringWithFormat:@"%@ - Piano Q4.md", d1];
+    require([r1.filename isEqualToString:expected1], "frontmatter title produces YYYYMMDD - Title.md filename");
+    require([fm fileExistsAtPath:[root URLByAppendingPathComponent:expected1].path], "YYYYMMDD - Title.md written on disk");
+    NSString *saved1 = [NSString stringWithContentsOfURL:[store URLForRecord:r1] encoding:NSUTF8StringEncoding error:&error];
+    require([saved1 containsString:[NSString stringWithFormat:@"id: %@\n", r1.identifier]], "YAML frontmatter preserves id");
+
+    /* 2. H1 heading without frontmatter title -> YYYYMMDD - H1.md */
+    JNRecord *r2 = [store newRecord];
+    NSString *d2 = [r2.identifier substringToIndex:8];
+    require([store save:r2 text:rich(@"# Task bugfix\nDettagli") error:&error], "save note with H1 heading");
+    NSString *expected2 = [NSString stringWithFormat:@"%@ - Task bugfix.md", d2];
+    require([r2.filename isEqualToString:expected2], "H1 heading produces YYYYMMDD - H1.md filename");
+
+    /* 3. Untitled -> <id>.md, then adding # H1 renames & deletes old file, changing H1 renames again without external conflict */
+    JNRecord *r3 = [store newRecord];
+    NSString *d3 = [r3.identifier substringToIndex:8];
+    require([store save:r3 text:rich(@"Solo corpo senza titolo") error:&error], "save untitled note");
+    require([r3.filename isEqualToString:[r3.identifier stringByAppendingPathExtension:@"md"]], "untitled note uses <id>.md");
+    NSURL *url3a = [store URLForRecord:r3];
+    require([store save:r3 text:rich(@"# Lista spesa\nLatte") error:&error], "add H1 heading to untitled note");
+    NSString *expected3b = [NSString stringWithFormat:@"%@ - Lista spesa.md", d3];
+    NSURL *url3b = [root URLByAppendingPathComponent:expected3b];
+    require([r3.filename isEqualToString:expected3b] && [fm fileExistsAtPath:url3b.path] && ![fm fileExistsAtPath:url3a.path], "adding H1 renames file and removes old <id>.md");
+    require([store save:r3 text:rich(@"# Lista spesa settimanale\nLatte") error:&error], "edit H1 heading");
+    NSString *expected3c = [NSString stringWithFormat:@"%@ - Lista spesa settimanale.md", d3];
+    NSURL *url3c = [root URLByAppendingPathComponent:expected3c];
+    require([r3.filename isEqualToString:expected3c] && [fm fileExistsAtPath:url3c.path] && ![fm fileExistsAtPath:url3b.path], "editing H1 renames file cleanly");
+    JNExternalChangeSet *cs = [store reconcileExternalChangesAtPaths:[NSSet setWithArray:@[url3b.path, url3c.path]] isRecordDirty:nil error:&error];
+    require(cs != nil && !cs.hasChanges, "reconcile ignores self title-driven rename");
+
+    /* 4. Case-only rename on APFS preserves file and content */
+    r3.title = @"lista spesa settimanale";
+    require([store save:r3 text:rich(@"Contenuto case-only") error:&error], "save lowercase title");
+    NSString *lowerName = [NSString stringWithFormat:@"%@ - lista spesa settimanale.md", d3];
+    require([r3.filename isEqualToString:lowerName], "case-only rename updates filename to lowercase");
+    r3.title = @"Lista Spesa Settimanale";
+    require([store save:r3 text:rich(@"Contenuto case-only") error:&error], "save TitleCase rename");
+    NSString *upperName = [NSString stringWithFormat:@"%@ - Lista Spesa Settimanale.md", d3];
+    NSURL *upperURL = [root URLByAppendingPathComponent:upperName];
+    require([r3.filename isEqualToString:upperName] && [fm fileExistsAtPath:upperURL.path], "case-only rename keeps file on disk");
+    require([[NSString stringWithContentsOfURL:upperURL encoding:NSUTF8StringEncoding error:&error] containsString:@"Contenuto case-only"], "case-only rename preserves file content");
+
+    /* 5. Clearing title falls back to <id>.md */
+    r3.title = @"";
+    require([store save:r3 text:rich(@"Testo senza titolo") error:&error], "clear title");
+    require([r3.filename isEqualToString:[r3.identifier stringByAppendingPathExtension:@"md"]] && ![fm fileExistsAtPath:upperURL.path], "clearing title falls back to <id>.md");
+
+    /* 6. Special chars, slash, emoji, and >80-char truncation */
+    JNRecord *r4 = [store newRecord];
+    NSString *d4 = [r4.identifier substringToIndex:8];
+    r4.title = @"Q3/Q4: Caffè 🌿 *draft*?";
+    require([store save:r4 text:rich(@"Note") error:&error], "save note with special chars in title");
+    require([r4.filename hasPrefix:[NSString stringWithFormat:@"%@ - ", d4]] &&
+            [r4.filename containsString:@"Q3-Q4"] &&
+            [r4.filename containsString:@"Caffè 🌿"] &&
+            ![r4.filename containsString:@"*"] &&
+            ![r4.filename containsString:@"?"], "slash and illegal chars sanitized while keeping YYYYMMDD prefix and UTF-8 emoji");
+
+    JNRecord *r5 = [store newRecord];
+    NSString *d5 = [r5.identifier substringToIndex:8];
+    NSMutableString *longTitle = [@"Titolo molto lungo " mutableCopy];
+    while (longTitle.length < 95) [longTitle appendString:@"abc🌿"];
+    r5.title = longTitle;
+    require([store save:r5 text:rich(@"Long") error:&error], "save note with >80 char + emoji title");
+    NSString *stem5 = r5.filename.stringByDeletingPathExtension;
+    require([stem5 hasPrefix:[NSString stringWithFormat:@"%@ - ", d5]] &&
+            (stem5.length - (d5.length + 3)) <= 80 &&
+            [r5.filename hasSuffix:@".md"], "long title truncated safely within <=80 title chars");
+
+    /* 7. Same-day duplicate titles get -<id>.md and re-saving stays stable without -2 */
+    JNRecord *dupA = [store newRecord];
+    dupA.title = @"Meeting";
+    require([store save:dupA text:rich(@"A") error:&error], "save first Meeting note");
+    JNRecord *dupB = [store newRecord];
+    dupB.title = @"Meeting";
+    require([store save:dupB text:rich(@"B") error:&error], "save second Meeting note same day");
+    NSString *expectedDupB = [NSString stringWithFormat:@"%@ - Meeting-%@.md", [dupB.identifier substringToIndex:8], dupB.identifier];
+    require([dupB.filename isEqualToString:expectedDupB], "duplicate title appends -<id>.md");
+    require([store save:dupB text:rich(@"B updated") error:&error] && [dupB.filename isEqualToString:expectedDupB], "re-saving colliding note keeps stable filename without -2");
+
+    /* 8. External .md and manually Finder-renamed note preserve filenames */
+    NSURL *extURL = [root URLByAppendingPathComponent:@"external-custom.md"];
+    require(JNWrite([@"# Esterno\nBody\n" dataUsingEncoding:NSUTF8StringEncoding], extURL, &error), "write external custom file");
+    JNRecord *manual = [store newRecord];
+    require([store save:manual text:rich(@"Iniziale") error:&error], "save managed note before manual Finder rename");
+    NSURL *manualRenamed = [root URLByAppendingPathComponent:@"custom-finder-name.md"];
+    require([fm moveItemAtURL:[store URLForRecord:manual] toURL:manualRenamed error:&error], "simulate manual Finder rename");
+    require([store reload:&error], "reload after external + manual rename");
+    JNRecord *extRec = nil, *manualRec = nil;
+    for (JNRecord *rec in store.records) {
+        if ([rec.filename isEqualToString:@"external-custom.md"]) extRec = rec;
+        if ([rec.identifier isEqualToString:manual.identifier]) manualRec = rec;
+    }
+    require(extRec != nil && manualRec != nil && [manualRec.filename isEqualToString:@"custom-finder-name.md"], "locate external and manually renamed records");
+    extRec.title = @"Nuovo titolo esterno";
+    require([store save:extRec text:rich(@"Body") error:&error] && [extRec.filename isEqualToString:@"external-custom.md"], "external .md preserves filename");
+    manualRec.title = @"Titolo dopo rename manuale";
+    require([store save:manualRec text:rich(@"Body") error:&error] && [manualRec.filename isEqualToString:@"custom-finder-name.md"], "manually renamed note preserves custom filename");
+
+    store = nil;
+    require([fm removeItemAtURL:root error:&error], "remove title-filename test directory");
+}
+
+static void browserOrderAndResponsiveChecks(void) {
+    NSURL *root = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:[@"Jotilla-order-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSError *error = nil;
+    JNStore *store = [[JNStore alloc] initWithDirectory:root error:&error];
+    require(store != nil, "init ordering test store");
+
+    /* 1. Saving older then newer notes maintains newest-first order immediately before reload */
+    JNRecord *older = [store newRecord];
+    older.identifier = @"20261125-100000-0001";
+    older.filename = @"20261125-100000-0001.md";
+    older.createdISO = @"2026-11-25T10:00:00Z";
+    older.createdDay = 20261125;
+    require([store save:older text:rich(@"Older note") error:&error], "save older note");
+
+    JNRecord *newer = [store newRecord];
+    newer.identifier = @"20261127-100000-0002";
+    newer.filename = @"20261127-100000-0002.md";
+    newer.createdISO = @"2026-11-27T10:00:00Z";
+    newer.createdDay = 20261127;
+    require([store save:newer text:rich(@"Newer note") error:&error], "save newer note");
+
+    JNRecord *newest = [store newRecord];
+    newest.identifier = @"20261127-120000-0003";
+    newest.filename = @"20261127-120000-0003.md";
+    newest.createdISO = @"2026-11-27T12:00:00Z";
+    newest.createdDay = 20261127;
+    require([store save:newest text:rich(@"Newest same-day note") error:&error], "save newest same-day note");
+
+    require(store.records.count == 3, "three notes recorded");
+    require([store.records[0].identifier isEqualToString:@"20261127-120000-0003"] &&
+            [store.records[1].identifier isEqualToString:@"20261127-100000-0002"] &&
+            [store.records[2].identifier isEqualToString:@"20261125-100000-0001"],
+            "newly saved notes are sorted newest-first immediately before reload");
+
+    require([store reload:&error], "reload ordering archive");
+    require([store.records[0].identifier isEqualToString:@"20261127-120000-0003"] &&
+            [store.records[1].identifier isEqualToString:@"20261127-100000-0002"] &&
+            [store.records[2].identifier isEqualToString:@"20261125-100000-0001"],
+            "reload preserves identical newest-first order");
+
+    /* 2. Add enough notes to force vertical scrollbar and check responsive grid across breakpoint widths */
+    for (int i = 4; i <= 18; ++i) {
+        JNRecord *r = [store newRecord];
+        r.identifier = [NSString stringWithFormat:@"20261120-%06d-%04x", 100000 + i, (unsigned)i];
+        r.filename = [r.identifier stringByAppendingPathExtension:@"md"];
+        r.createdISO = @"2026-11-20T10:00:00Z";
+        r.createdDay = 20261120;
+        require([store save:r text:rich([NSString stringWithFormat:@"# Nota %d\nCorpo nota %d", i, i]) error:&error], "save responsive fixture note");
+    }
+
+    JNApp *app = [JNApp new];
+    app.store = store;
+    JNBrowser *browser = [[JNBrowser alloc] initWithApp:app];
+    [browser showWindow:nil];
+    [browser.window layoutIfNeeded];
+    NSScrollView *scroll = [browser valueForKey:@"scroll"];
+    NSCollectionView *cards = [browser valueForKey:@"cards"];
+    require([[browser valueForKey:@"results"] count] == 18, "explorer shows all 18 notes");
+
+    const CGFloat widths[] = {660, 665, 670, 680, 685, 690, 700, 850, 895, 900, 910, 920, 1120, 1200};
+    for (NSUInteger wi = 0; wi < sizeof(widths) / sizeof(widths[0]); ++wi) {
+        [browser.window setContentSize:NSMakeSize(widths[wi], 520)];
+        [browser.window layoutIfNeeded];
+        [cards layoutSubtreeIfNeeded];
+        require(cards.frame.size.width <= scroll.contentSize.width + 0.5, "cards frame width fits inside scroll contentSize at breakpoint width");
+
+        CGFloat avail = scroll.contentSize.width;
+        if (scroll.contentView.bounds.size.width > 0) avail = MIN(avail, scroll.contentView.bounds.size.width);
+        NSInteger expectedCols = MAX(1, (NSInteger)(floor(avail) / 220));
+
+        NSRect frames[18];
+        NSInteger row0Count = 0;
+        for (NSUInteger i = 0; i < 18; ++i) {
+            NSCollectionViewLayoutAttributes *attrs = [cards.collectionViewLayout layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:(NSInteger)i inSection:0]];
+            require(attrs != nil, "card layout attributes exist");
+            frames[i] = attrs.frame;
+            require(frames[i].size.width > 0 && frames[i].size.height > 0 &&
+                    NSMinX(frames[i]) >= -0.5 && NSMaxX(frames[i]) <= cards.bounds.size.width + 0.5,
+                    "card frame fits inside cards view bounds");
+            if (fabs(NSMinY(frames[i]) - NSMinY(frames[0])) < 1.0) ++row0Count;
+            if (i > 0) {
+                BOOL sameRowRight = (fabs(NSMinY(frames[i]) - NSMinY(frames[i - 1])) < 1.0 &&
+                                     NSMinX(frames[i]) >= NSMaxX(frames[i - 1]) + 3.5);
+                BOOL nextRow = (NSMinY(frames[i]) >= NSMaxY(frames[i - 1]) + 3.5);
+                require(sameRowRight || nextRow, "cards follow strict left-to-right top-to-bottom reading order");
+            }
+            for (NSUInteger j = 0; j < i; ++j) {
+                require(!NSIntersectsRect(frames[i], frames[j]), "cards never overlap");
+            }
+        }
+        require(row0Count == expectedCols, "row 0 has expected column count across breakpoint widths");
+    }
+
+    [browser.window orderOut:nil];
+    browser = nil; app = nil; store = nil;
+    require([fm removeItemAtURL:root error:&error], "remove ordering test directory");
+}
+
 int main(void) { @autoreleasepool {
         [NSApplication sharedApplication];
         emptyArchives();
@@ -362,6 +634,8 @@ int main(void) { @autoreleasepool {
         markdownBridgeChecks();
         routingAndDualConfigChecks();
         watcherAndSyncConflictChecks();
+        titleFilenameChecks();
+        browserOrderAndResponsiveChecks();
         NSURL *root=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:[@"Jotilla-tests-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
         NSError *error=nil;
         JNStore *store=[[JNStore alloc] initWithDirectory:root error:&error];
@@ -493,14 +767,166 @@ int main(void) { @autoreleasepool {
         require(GetRValue(PALETTES[0][0])==255 && GetGValue(PALETTES[0][0])==238 && GetBValue(PALETTES[0][0])==151,"shared RGB byte order");
 
         JNApp *app=[JNApp new]; app.store=store;
+        const char *sample="# H1\n## H2\n**bold** *ital* ~~del~~\n- [x] done";
+        NSAttributedString *scaled=JNMarkdownToAttributedStringScaled(sample,strlen(sample),NSColor.blackColor,12.0/14.0);
+        NSFont *h1Font=[scaled attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
+        NSFont *h2Font=[scaled attribute:NSFontAttributeName atIndex:3 effectiveRange:NULL];
+        NSUInteger boldIdx=[scaled.string rangeOfString:@"bold"].location;
+        NSFont *boldFont=[scaled attribute:NSFontAttributeName atIndex:boldIdx effectiveRange:NULL];
+        NSUInteger delIdx=[scaled.string rangeOfString:@"del"].location;
+        NSUInteger doneIdx=[scaled.string rangeOfString:@"done"].location;
+        require(h1Font.pointSize>h2Font.pointSize && h2Font.pointSize>boldFont.pointSize,"scaled preview preserves heading hierarchy");
+        require(([NSFontManager.sharedFontManager traitsOfFont:boldFont]&NSBoldFontMask)!=0,"scaled preview preserves bold trait");
+        require([[scaled attribute:NSStrikethroughStyleAttributeName atIndex:delIdx effectiveRange:NULL] integerValue]!=0,"scaled preview preserves strikethrough");
+        require([scaled.string containsString:@"\u2611"] && [[scaled attribute:NSStrikethroughStyleAttributeName atIndex:doneIdx effectiveRange:NULL] integerValue]!=0,"scaled preview renders checked checkbox");
         JNRecord *fresh=[store newRecord];
         JNNote *window=[[JNNote alloc] initWithRecord:fresh app:app fresh:YES error:&error];
         require(window!=nil && window.window.canBecomeKeyWindow,"native note accepts keyboard focus");
         require(window.window.level==NSFloatingWindowLevel,"note floats");
+        require((window.window.collectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary)==0 &&
+                (window.window.collectionBehavior & NSWindowCollectionBehaviorFullScreenNone)!=0,"note excludes fullscreen auxiliary spaces");
+        require(window.pinned,"note is pinned on top by default");
+        NSView *noteBar=[window valueForKey:@"bar"];
+        NSButton *pinBtn=[window valueForKey:@"pinButton"];
+        NSButton *helpBtn=[window valueForKey:@"helpButton"];
+        NSButton *foldBtn=[window valueForKey:@"foldButton"];
+        NSButton *closeBtn=[window valueForKey:@"closeButton"];
+        NSButton *dateBtn=[window valueForKey:@"dateButton"];
+        require(noteBar.subviews.count==5 && dateBtn && helpBtn && pinBtn && foldBtn && closeBtn,"note titlebar contains 5 buttons including pin");
+        require(dateBtn.tag==0 && helpBtn.tag==3 && pinBtn.tag==4 && foldBtn.tag==1 && closeBtn.tag==2,"titlebar button tags match expected order");
+        require([[pinBtn valueForKey:@"pinned"] boolValue],"pin button reflects pinned state");
+        const CGFloat pinWidths[]={180,300,540};
+        for(NSUInteger pw=0;pw<sizeof(pinWidths)/sizeof(pinWidths[0]);++pw) {
+            require([window resizeTo:NSMakeSize(pinWidths[pw],240)],"resize note for 5-button titlebar layout");
+            [noteBar layoutSubtreeIfNeeded];
+            require(NSMaxX(dateBtn.frame)<=NSMinX(helpBtn.frame) && NSMaxX(helpBtn.frame)<=NSMinX(pinBtn.frame) && NSMaxX(pinBtn.frame)<=NSMinX(foldBtn.frame) && NSMaxX(foldBtn.frame)<=NSMinX(closeBtn.frame),"titlebar buttons stay ordered left-to-right without overlap");
+        }
+        [window resizeTo:NSMakeSize(300,240)];
+        JNRecord *pinRec=[store newRecord];
+        JNNote *pinWindow=[[JNNote alloc] initWithRecord:pinRec app:app fresh:YES error:&error];
+        require(pinWindow!=nil && pinWindow.pinned && pinWindow.window.level==NSFloatingWindowLevel,"second note starts pinned");
+        [pinWindow togglePin:nil];
+        require(!pinWindow.pinned && pinWindow.window.level==NSNormalWindowLevel && ![[[pinWindow valueForKey:@"pinButton"] valueForKey:@"pinned"] boolValue],"togglePin lowers note window level to normal");
+        [pinWindow.editor insertText:@"Pinned test" replacementRange:NSMakeRange(0,0)];
+        require([pinWindow flush:&error] && [pinRec.settings[@"pinned"] isEqualToString:@"0"],"unpinned state persists in note settings");
+        [pinWindow.window orderOut:nil]; pinWindow=nil;
+        require([store reload:&error],"reload store to verify pin persistence");
+        JNRecord *reloadedPinRec=nil;
+        for(JNRecord *rec in store.records) if([rec.identifier isEqualToString:pinRec.identifier]) reloadedPinRec=rec;
+        require(reloadedPinRec!=nil,"reloaded note found for pin persistence check");
+        JNNote *reopenedPin=[[JNNote alloc] initWithRecord:reloadedPinRec app:app fresh:NO error:&error];
+        require(reopenedPin!=nil && !reopenedPin.pinned && reopenedPin.window.level==NSNormalWindowLevel,"reopened unpinned note preserves NSNormalWindowLevel");
+        [reopenedPin togglePin:nil];
+        require(reopenedPin.pinned && reopenedPin.window.level==NSFloatingWindowLevel,"toggling pin back restores NSFloatingWindowLevel");
+        [reopenedPin.window orderOut:nil]; reopenedPin=nil;
+        require([store remove:reloadedPinRec error:&error],"clean up pin persistence test note");
+
+        /* Shift+Enter on checklist lines inserts a plain blank line below instead of continuing checklist */
+        JNRecord *cbNoteRec=[store newRecord];
+        JNNote *cbNote=[[JNNote alloc] initWithRecord:cbNoteRec app:app fresh:YES error:&error];
+        require(cbNote!=nil,"create checklist Shift+Enter test note");
+        const char *cbInitial="- [ ] Primo\n- [ ] Secondo\n";
+        [cbNote.editor.textStorage setAttributedString:JNMarkdownToAttributedString(cbInitial,strlen(cbInitial),NSColor.blackColor)];
+        cbNote.editor.selectedRange=NSMakeRange([cbNote.editor.string rangeOfString:@"Primo"].location+5,0);
+        require([cbNote insertNewlineWithShift:NO] && [cbNote.editor.string hasPrefix:@"\u2610 Primo\n\u2610 "],"plain Enter on checklist continues checklist");
+
+        [cbNote.editor.textStorage setAttributedString:JNMarkdownToAttributedString(cbInitial,strlen(cbInitial),NSColor.blackColor)];
+        cbNote.editor.selectedRange=NSMakeRange([cbNote.editor.string rangeOfString:@"Primo"].location+5,0);
+        require([cbNote insertNewlineWithShift:YES],"Shift+Enter on checklist handled");
+        require([[JNAttributedStringToMarkdown(cbNote.editor.textStorage) copy] isEqualToString:@"- [ ] Primo\n\n- [ ] Secondo\n"],"Shift+Enter inserts plain empty line below checklist item");
+        require([cbNote.editor.typingAttributes[JNBlockTypeAttributeName] integerValue]==MD_BLOCK_PARAGRAPH &&
+                [cbNote.editor.typingAttributes[JNInlineStyleAttributeName] unsignedCharValue]==MD_STYLE_NONE &&
+                [cbNote.editor.typingAttributes[NSStrikethroughStyleAttributeName] integerValue]==0,"Shift+Enter sets plain paragraph typingAttributes");
+
+        const char *cbChecked="- [x] Fatto\n";
+        [cbNote.editor.textStorage setAttributedString:JNMarkdownToAttributedString(cbChecked,strlen(cbChecked),NSColor.blackColor)];
+        cbNote.editor.selectedRange=NSMakeRange(cbNote.editor.string.length,0);
+        require([cbNote insertNewlineWithShift:YES],"Shift+Enter at end of checked item handled");
+        require([cbNote.editor.typingAttributes[JNBlockTypeAttributeName] integerValue]==MD_BLOCK_PARAGRAPH &&
+                [cbNote.editor.typingAttributes[NSStrikethroughStyleAttributeName] integerValue]==0 &&
+                [cbNote.editor.string isEqualToString:@"\u2611 Fatto\n"],"Shift+Enter after checked item inserts unstruck blank line");
+
+        const char *cbMid="- [x] ciao mondo\n";
+        [cbNote.editor.textStorage setAttributedString:JNMarkdownToAttributedString(cbMid,strlen(cbMid),NSColor.blackColor)];
+        NSUInteger splitPos=[cbNote.editor.string rangeOfString:@"mondo"].location;
+        cbNote.editor.selectedRange=NSMakeRange(splitPos,0);
+        require([cbNote insertNewlineWithShift:YES] && [cbNote.editor.string isEqualToString:@"\u2611 ciao \nmondo"],"Shift+Enter mid checked line splits to plain paragraph");
+        require([[cbNote.editor.textStorage attribute:JNBlockTypeAttributeName atIndex:[cbNote.editor.string rangeOfString:@"mondo"].location effectiveRange:NULL] integerValue]==MD_BLOCK_PARAGRAPH &&
+                [[cbNote.editor.textStorage attribute:NSStrikethroughStyleAttributeName atIndex:[cbNote.editor.string rangeOfString:@"mondo"].location effectiveRange:NULL] integerValue]==0,"split portion after Shift+Enter on checked line drops checkbox strike");
+        require([JNAttributedStringToMarkdown(cbNote.editor.textStorage) isEqualToString:@"- [x] ciao \nmondo\n"],"mid-line Shift+Enter round-trips cleanly to Markdown");
+
+        [cbNote.editor.textStorage setAttributedString:[[NSAttributedString alloc] initWithString:@"*" attributes:JNMarkdownAttributes(MD_BLOCK_PARAGRAPH,MD_STYLE_NONE,NSColor.blackColor)]];
+        cbNote.editor.selectedRange=NSMakeRange(1,0);
+        require([cbNote insertNewlineWithShift:YES] && [cbNote.editor.string isEqualToString:@"\u2610 "],"asterisk + Shift+Enter still starts checklist");
+        [cbNote.window orderOut:nil]; cbNote=nil;
+        JNBrowser *browser=[[JNBrowser alloc] initWithApp:app];
+        require(browser!=nil && browser.window.level==NSNormalWindowLevel,"explorer uses normal window level");
+        require((browser.window.collectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary)==0 &&
+                (browser.window.collectionBehavior & NSWindowCollectionBehaviorFullScreenNone)!=0,"explorer excludes fullscreen auxiliary spaces");
+        [browser showWindow:nil]; [browser.window layoutIfNeeded];
+        NSScrollView *sidebarScroll=[browser valueForKey:@"sidebarScroll"];
+        NSTableView *sidebar=[browser valueForKey:@"sidebar"];
+        [sidebar layoutSubtreeIfNeeded];
+        require(sidebar.tableColumns.firstObject.width<=sidebarScroll.contentSize.width+0.5,"sidebar column width fits within scroll content width without scrollbar clipping");
+        NSTableRowView *rowView=[sidebar rowViewAtRow:0 makeIfNecessary:YES];
+        require(rowView!=nil && [NSStringFromClass(rowView.class) isEqualToString:@"JNSidebarRowView"] && rowView.interiorBackgroundStyle==NSBackgroundStyleNormal,"sidebar row uses JNSidebarRowView with normal interiorBackgroundStyle");
+        NSTableCellView *selCell=[sidebar viewAtColumn:0 row:0 makeIfNecessary:YES];
+        [selCell layoutSubtreeIfNeeded];
+        require([selCell isKindOfClass:NSTableCellView.class] && selCell.textField!=nil,"sidebar uses NSTableCellView with textField");
+        require(fabs(NSMidY(selCell.textField.frame)-NSMidY(selCell.bounds))<=1.5,"sidebar label is vertically centered inside row");
+
+        /* Long tag in sidebar must truncate cleanly on 1 line and keep count pinned on the right */
+        JNRecord *longTagRec=[store newRecord];
+        longTagRec.tags=@"super-long-project-tag-name-that-exceeds-sidebar-width";
+        require([store save:longTagRec text:rich(@"Contenuto tag lungo") error:&error],"save note with very long tag");
+        NSSegmentedControl *modes=[browser valueForKey:@"modes"];
+        modes.selectedSegment=1;
+        [browser sidebarMode:nil];
+        [browser.window layoutIfNeeded];
+        [sidebar layoutSubtreeIfNeeded];
+        NSArray<NSDictionary *> *sbItems=[browser valueForKey:@"sidebarItems"];
+        NSUInteger longRow=[sbItems indexOfObjectPassingTest:^BOOL(NSDictionary *item,NSUInteger idx,BOOL *stop){ (void)idx;(void)stop; return [item[@"filter"] isEqualToString:@"super-long-project-tag-name-that-exceeds-sidebar-width"]; }];
+        require(longRow!=NSNotFound,"long tag appears in Tags sidebar");
+        NSTableCellView *longCell=[sidebar viewAtColumn:0 row:(NSInteger)longRow makeIfNecessary:YES];
+        [longCell layoutSubtreeIfNeeded];
+        NSTextField *countField=[longCell valueForKey:@"countField"];
+        require(longCell.textField.maximumNumberOfLines==1 && longCell.textField.usesSingleLineMode,"sidebar label enforces single-line mode");
+        require(longCell.textField.frame.size.height<=20.0,"long tag stays on 1 line without wrapping");
+        require(fabs(NSMidY(longCell.textField.frame)-NSMidY(longCell.bounds))<=1.5,"long tag label stays vertically centered");
+        require(countField!=nil && [countField.stringValue isEqualToString:@"1"] &&
+                NSMaxX(longCell.textField.frame)<=NSMinX(countField.frame)+0.5 &&
+                NSMaxX(countField.frame)<=longCell.bounds.size.width+0.5,"count stays right-aligned without overlapping long tag");
+        require(!sidebar.allowsExpansionToolTips && longCell.toolTip==nil &&
+                [longCell.accessibilityHelp containsString:@"#super-long-project-tag-name-that-exceeds-sidebar-width"],
+                "sidebar disables conflicting native tooltip and preserves accessibilityHelp");
+        [browser updateSidebarHoverRow:(NSInteger)longRow immediate:YES];
+        NSPanel *tipPanel=[browser valueForKey:@"sidebarTooltipPanel"];
+        NSView *tipView=[browser valueForKey:@"sidebarTooltipView"];
+        require(tipPanel!=nil && tipPanel.visible,"hovering truncated tag shows sidebar tooltip panel");
+        require(tipPanel.ignoresMouseEvents && !tipPanel.canBecomeKeyWindow && tipPanel.level==NSPopUpMenuWindowLevel,"sidebar tooltip stays non-activating and above popup level");
+        require((tipPanel.collectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary)==0 &&
+                (tipPanel.collectionBehavior & NSWindowCollectionBehaviorFullScreenNone)!=0,"sidebar tooltip excludes fullscreen auxiliary spaces");
+        require([[tipView valueForKey:@"titleText"] isEqualToString:@"#super-long-project-tag-name-that-exceeds-sidebar-width (1)"],"sidebar tooltip shows full tag name and count");
+        [browser updateSidebarHoverRow:0 immediate:YES];
+        require(!tipPanel.visible,"hovering non-truncated header row hides sidebar tooltip");
+        modes.selectedSegment=2;
+        [browser sidebarMode:nil];
+        [browser.window layoutIfNeeded];
+        [sidebar layoutSubtreeIfNeeded];
+        [browser updateSidebarHoverRow:1 immediate:YES];
+        JNFolderInfo *firstFolder=store.folders.firstObject;
+        require(firstFolder!=nil && tipPanel.visible &&
+                [[tipView valueForKey:@"titleText"] containsString:firstFolder.displayName] &&
+                [[tipView valueForKey:@"detailText"] isEqualToString:firstFolder.directoryURL.path],
+                "hovering folder row shows folder name and directory path tooltip");
+        [browser hideSidebarTooltip];
+        require(!tipPanel.visible,"hideSidebarTooltip hides tooltip panel cleanly");
+        require([store remove:longTagRec error:&error],"clean up long tag fixture");
         CGFloat height=window.window.frame.size.height; [window fold:nil];
         require(window.window.frame.size.height==32,"folded title bar height"); [window fold:nil];
         require(fabs(window.window.frame.size.height-height)<1,"expand restores height");
         require([window flush:&error],"empty note layout does not create archive content");
+        [browser.window orderOut:nil]; browser=nil;
         [window.window orderOut:nil]; window=nil; app=nil; store=nil;
         require([NSFileManager.defaultManager removeItemAtURL:root error:&error],"remove isolated test directory");
         printf("PASS: %u checks (Markdown storage, YAML frontmatter, conflicts, search, Gregorian dates, palettes, native note).\n",checks);

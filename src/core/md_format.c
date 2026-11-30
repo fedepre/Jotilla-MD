@@ -246,13 +246,104 @@ typedef struct Delim {
     bool active;
 } Delim;
 
-static bool has_unconsumed_content(const uint8_t *consumed, size_t from, size_t to) {
+static bool is_ascii_punct(unsigned char c) {
+    return (c >= 0x21 && c <= 0x2F) ||
+           (c >= 0x3A && c <= 0x40) ||
+           (c >= 0x5B && c <= 0x60) ||
+           (c >= 0x7B && c <= 0x7E);
+}
+
+static bool at_u_open(const char *line, size_t len, size_t pos) {
+    return pos + 3 <= len && ci_eq_n(line + pos, "<u>", 3);
+}
+
+static bool at_u_close(const char *line, size_t len, size_t pos) {
+    return pos + 4 <= len && ci_eq_n(line + pos, "</u>", 4);
+}
+
+static bool ends_with_u_open(const char *line, size_t pos) {
+    return pos >= 3 && ci_eq_n(line + pos - 3, "<u>", 3);
+}
+
+static bool ends_with_u_close(const char *line, size_t pos) {
+    return pos >= 4 && ci_eq_n(line + pos - 4, "</u>", 4);
+}
+
+static bool at_tilde_delim(const char *line, size_t len, size_t pos) {
+    return pos + 2 <= len && line[pos] == '~' && line[pos + 1] == '~' &&
+           (pos + 2 == len || line[pos + 2] != '~');
+}
+
+static bool ends_with_tilde_delim(const char *line, size_t pos) {
+    return pos >= 2 && line[pos - 1] == '~' && line[pos - 2] == '~' &&
+           (pos < 3 || line[pos - 3] != '~');
+}
+
+static void compute_delim_flanking(const char *line,
+                                   size_t len,
+                                   size_t i,
+                                   size_t j,
+                                   bool *out_can_open,
+                                   bool *out_can_close) {
+    bool prev_u_open = ends_with_u_open(line, i);
+    bool next_u_close = at_u_close(line, len, j);
+    if (prev_u_open && next_u_close) {
+        *out_can_open = false;
+        *out_can_close = false;
+        return;
+    }
+    if (prev_u_open) {
+        *out_can_open = (j < len) && !is_ascii_space((unsigned char)line[j]);
+        *out_can_close = false;
+        return;
+    }
+    if (next_u_close) {
+        *out_can_open = false;
+        *out_can_close = (i > 0) && !is_ascii_space((unsigned char)line[i - 1]);
+        return;
+    }
+
+    bool before_space = (i == 0) || is_ascii_space((unsigned char)line[i - 1]);
+    bool after_space  = (j >= len) || is_ascii_space((unsigned char)line[j]);
+    bool before_delim = (i > 0) && (ends_with_u_close(line, i) || line[i - 1] == '*' || ends_with_tilde_delim(line, i));
+    bool after_delim  = (j < len) && (at_u_open(line, len, j) || line[j] == '*' || at_tilde_delim(line, len, j));
+    bool before_punct = !before_space && !before_delim && is_ascii_punct((unsigned char)line[i - 1]);
+    bool after_punct  = !after_space && !after_delim && is_ascii_punct((unsigned char)line[j]);
+
+    *out_can_open  = !after_space  && (!after_punct  || before_space || before_punct || before_delim);
+    *out_can_close = !before_space && (!before_punct || after_space  || after_punct  || after_delim);
+}
+
+static bool has_real_content(const uint8_t *consumed,
+                             const Delim *delims,
+                             size_t open_idx,
+                             size_t close_idx,
+                             size_t from,
+                             size_t to) {
     for (size_t i = from; i < to; ++i) {
-        if (!consumed[i]) {
+        if (consumed[i]) {
+            continue;
+        }
+        bool in_active_delim = false;
+        for (size_t m = open_idx + 1; m < close_idx; ++m) {
+            if (delims[m].active && delims[m].rem > 0 &&
+                i >= delims[m].close_pos && i < delims[m].open_pos) {
+                in_active_delim = true;
+                break;
+            }
+        }
+        if (!in_active_delim) {
             return true;
         }
     }
     return false;
+}
+
+static bool star_pair_compatible(const Delim *op, const Delim *cl) {
+    if (cl->can_open && ((op->rem == 1 && cl->rem == 2) || (op->rem == 2 && cl->rem == 1))) {
+        return false;
+    }
+    return true;
 }
 
 static MdResult parse_inline_line(const char *line, size_t len, MdBlock *block) {
@@ -291,8 +382,7 @@ static MdResult parse_inline_line(const char *line, size_t len, MdBlock *block) 
             d.open_pos = j;
             d.close_pos = i;
             d.rem = k;
-            d.can_open = (j < len) && !is_ascii_space((unsigned char)line[j]);
-            d.can_close = (i > 0) && !is_ascii_space((unsigned char)line[i - 1]);
+            compute_delim_flanking(line, len, i, j, &d.can_open, &d.can_close);
             d.active = d.can_open || d.can_close;
             matched = true;
             i = j;
@@ -309,8 +399,7 @@ static MdResult parse_inline_line(const char *line, size_t len, MdBlock *block) 
                 d.open_pos = j;
                 d.close_pos = i;
                 d.rem = 2;
-                d.can_open = (j < len) && !is_ascii_space((unsigned char)line[j]);
-                d.can_close = (i > 0) && !is_ascii_space((unsigned char)line[i - 1]);
+                compute_delim_flanking(line, len, i, j, &d.can_open, &d.can_close);
                 d.active = d.can_open || d.can_close;
                 matched = true;
             }
@@ -376,7 +465,7 @@ static MdResult parse_inline_line(const char *line, size_t len, MdBlock *block) 
                 for (size_t oi = ci; oi > 0; --oi) {
                     Delim *op = &delims[oi - 1];
                     if (op->active && op->can_open && op->kind == DELIM_U_OPEN && op->rem > 0) {
-                        if (has_unconsumed_content(consumed, op->open_pos, cl->close_pos)) {
+                        if (has_real_content(consumed, delims, oi - 1, ci, op->open_pos, cl->close_pos)) {
                             match_idx = oi - 1;
                             break;
                         }
@@ -386,7 +475,7 @@ static MdResult parse_inline_line(const char *line, size_t len, MdBlock *block) 
                 for (size_t oi = ci; oi > 0; --oi) {
                     Delim *op = &delims[oi - 1];
                     if (op->active && op->can_open && op->kind == DELIM_TILDE && op->rem == 2) {
-                        if (has_unconsumed_content(consumed, op->open_pos, cl->close_pos)) {
+                        if (has_real_content(consumed, delims, oi - 1, ci, op->open_pos, cl->close_pos)) {
                             match_idx = oi - 1;
                             break;
                         }
@@ -398,8 +487,8 @@ static MdResult parse_inline_line(const char *line, size_t len, MdBlock *block) 
                 if (cl->rem == 2) {
                     for (size_t oi = ci; oi > 0; --oi) {
                         Delim *op = &delims[oi - 1];
-                        if (op->active && op->can_open && op->kind == DELIM_STAR && op->rem >= 2) {
-                            if (has_unconsumed_content(consumed, op->open_pos, cl->close_pos)) {
+                        if (op->active && op->can_open && op->kind == DELIM_STAR && op->rem >= 2 && star_pair_compatible(op, cl)) {
+                            if (has_real_content(consumed, delims, oi - 1, ci, op->open_pos, cl->close_pos)) {
                                 match_idx = oi - 1;
                                 break;
                             }
@@ -409,8 +498,8 @@ static MdResult parse_inline_line(const char *line, size_t len, MdBlock *block) 
                 if (match_idx == SIZE_MAX) {
                     for (size_t oi = ci; oi > 0; --oi) {
                         Delim *op = &delims[oi - 1];
-                        if (op->active && op->can_open && op->kind == DELIM_STAR && op->rem > 0) {
-                            if (has_unconsumed_content(consumed, op->open_pos, cl->close_pos)) {
+                        if (op->active && op->can_open && op->kind == DELIM_STAR && op->rem > 0 && star_pair_compatible(op, cl)) {
+                            if (has_real_content(consumed, delims, oi - 1, ci, op->open_pos, cl->close_pos)) {
                                 match_idx = oi - 1;
                                 break;
                             }

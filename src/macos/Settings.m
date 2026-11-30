@@ -294,14 +294,18 @@
     }
 
     JNRouteOrigin finalOrigin = JNRouteOriginLocal;
-    if (![store assignTag:normTag toFolderURL:folderURL outOrigin:&finalOrigin error:&error]) {
+    NSUInteger movedCount = 0;
+    if (![store assignTag:normTag toFolderURL:folderURL outOrigin:&finalOrigin movedCount:&movedCount error:&error]) {
         JNError(error);
         return NO;
     }
 
-    _statusLabel.stringValue = finalOrigin == JNRouteOriginShared
+    NSString *baseStatus = finalOrigin == JNRouteOriginShared
         ? [NSString stringWithFormat:@"Saved shared cloud route #%@ -> %@", normTag, stored ?: folderURL.lastPathComponent]
         : [NSString stringWithFormat:@"Saved local-only route #%@ -> %@", normTag, folderURL.path];
+    _statusLabel.stringValue = movedCount > 0
+        ? [baseStatus stringByAppendingFormat:@" — moved %lu %@", (unsigned long)movedCount, movedCount == 1 ? @"note" : @"notes"]
+        : baseStatus;
     [self.app didUpdateRoutes];
     [self refresh];
     return YES;

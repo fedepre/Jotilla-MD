@@ -213,6 +213,7 @@ static void scrollingAndRecallChecks(void) {
     app.store.preferences[@"last_note"]=identifier; [app recallNote:nil];
     JNBrowser *browser=[app valueForKey:@"browser"];
     check(browser.window.visible && !app.notes[identifier],"missing recent note opens explorer without recreating it");
+
     for(JNNote *n in app.notes.allValues) [n detach];
     [browser.window orderOut:nil]; [clipboard releaseGlobally];
     [NSFileManager.defaultManager removeItemAtURL:root error:NULL];
@@ -276,10 +277,63 @@ static void markdownEditorChecks(void) {
     [note format:command(3)];
     [note format:command(4)];
     check([note flush:&error],"flush markdown note");
+    NSString *expectedDateTitle=[NSString stringWithFormat:@"%@ - Titolo.md",[note.record.identifier substringToIndex:8]];
+    check([note.record.filename isEqualToString:expectedDateTitle],"saved note uses YYYYMMDD - Title.md filename");
     NSString *disk=[NSString stringWithContentsOfURL:[app.store URLForRecord:note.record] encoding:NSUTF8StringEncoding error:&error];
     check([disk containsString:@"# Titolo\n### Sub\n- [ ] Fare\n- [x] Fatto\n"],"saved .md contains headings and checklists without spurious strike");
     check(![disk containsString:@"~~Fatto~~"],"checked item has no strikethrough marker in .md");
     check([disk containsString:@"***Nor***m~~<u>ale</u>~~"],"saved .md contains bold/italic/underline/strike markers");
+
+    /* Regression: re-selecting formatted text toggles bold/italic/underline/strike OFF, including across reload, boundary whitespace, checklist lines, and mixed runs */
+    JNRecord *savedRec=note.record;
+    [note close]; pump(0.05);
+    [app openRecord:savedRec activate:YES];
+    note=app.notes[savedRec.identifier];
+    check(note!=nil,"reopen note to verify inline style toggle off");
+    NSRange norRange=[note.editor.string rangeOfString:@"Nor"];
+    note.editor.selectedRange=norRange;
+    [note format:command(1)];
+    [note format:command(2)];
+    NSRange aleRange=[note.editor.string rangeOfString:@"ale"];
+    note.editor.selectedRange=aleRange;
+    [note format:command(3)];
+    [note format:command(4)];
+    check([note flush:&error],"flush toggled-off inline styles");
+    disk=[NSString stringWithContentsOfURL:[app.store URLForRecord:note.record] encoding:NSUTF8StringEncoding error:&error];
+    check([disk containsString:@"Normale"],"toggling bold/italic/underline/strike off restores plain text");
+
+    /* Checklist line with bold/italic/underline: selecting whole line including checkbox prefix toggles formatting off */
+    NSRange fareLine=[note.editor.string lineRangeForRange:[note.editor.string rangeOfString:@"Fare"]];
+    note.editor.selectedRange=[note.editor.string rangeOfString:@"Fare"];
+    [note format:command(1)];
+    [note format:command(2)];
+    [note format:command(3)];
+    note.editor.selectedRange=fareLine;
+    [note format:command(1)];
+    [note format:command(2)];
+    [note format:command(3)];
+    check([note flush:&error],"flush checklist line after toggling styles off across prefix");
+    disk=[NSString stringWithContentsOfURL:[app.store URLForRecord:note.record] encoding:NSUTF8StringEncoding error:&error];
+    check([disk containsString:@"- [ ] Fare\n"],"selecting entire checklist line toggles inline styles off cleanly");
+
+    /* Boundary whitespace around formatted text + mixed selection toggle */
+    [note.editor insertText:@"\nplain bolded end" replacementRange:NSMakeRange(note.editor.string.length,0)];
+    NSRange boldedRange=[note.editor.string rangeOfString:@"bolded"];
+    note.editor.selectedRange=boldedRange;
+    [note format:command(1)];
+    check([note flush:&error],"flush bolded word");
+    NSRange withSpaces=NSMakeRange(boldedRange.location-1,boldedRange.length+2);
+    note.editor.selectedRange=withSpaces;
+    [note format:command(1)];
+    check(([[note.editor.textStorage attribute:JNInlineStyleAttributeName atIndex:boldedRange.location effectiveRange:NULL] unsignedCharValue]&MD_STYLE_BOLD)==0,"selection including boundary spaces toggles bold off");
+    NSRange mixedLine=[note.editor.string lineRangeForRange:[note.editor.string rangeOfString:@"plain bolded end"]];
+    note.editor.selectedRange=boldedRange;
+    [note format:command(1)];
+    note.editor.selectedRange=mixedLine;
+    [note format:command(1)];
+    check(([[note.editor.textStorage attribute:JNInlineStyleAttributeName atIndex:mixedLine.location effectiveRange:NULL] unsignedCharValue]&MD_STYLE_BOLD)!=0,"first Cmd+B on mixed selection applies bold to all");
+    [note format:command(1)];
+    check(([[note.editor.textStorage attribute:JNInlineStyleAttributeName atIndex:boldedRange.location effectiveRange:NULL] unsignedCharValue]&MD_STYLE_BOLD)==0,"second Cmd+B on newly bolded line removes bold from all");
 
     /* External .md without frontmatter appears in Explorer with derived title */
     check(JNWrite([@"# Esterna\nContenuto **esterno**\n" dataUsingEncoding:NSUTF8StringEncoding],[root URLByAppendingPathComponent:@"ai-note.md"],&error),"write external .md");
@@ -291,6 +345,17 @@ static void markdownEditorChecks(void) {
         if([entry[@"filename"] isEqual:@"ai-note.md"] && [entry[@"title"] isEqual:@"Esterna"]) foundExternal=YES;
     }
     check(foundExternal,"external .md without frontmatter appears in Explorer with derived title");
+
+    /* Also verify renaming title via Rename command updates YYYYMMDD - Title.md on disk */
+    NSURL *beforeRenameURL=[app.store URLForRecord:note.record];
+    answerAlert(@"Save",^(NSWindow *w){ ((NSTextField *)w.initialFirstResponder).stringValue=@"Titolo Rinominato"; });
+    [note rename:nil];
+    check([note flush:&error],"flush renamed note");
+    NSString *renamedFilename=[NSString stringWithFormat:@"%@ - Titolo Rinominato.md",[note.record.identifier substringToIndex:8]];
+    check([note.record.filename isEqualToString:renamedFilename] &&
+          [NSFileManager.defaultManager fileExistsAtPath:[root URLByAppendingPathComponent:renamedFilename].path] &&
+          ![NSFileManager.defaultManager fileExistsAtPath:beforeRenameURL.path],
+          "renaming note updates YYYYMMDD - Title.md on disk and removes old file");
 
     for(JNNote *n in app.notes.allValues) [n detach];
     [browser.window orderOut:nil];
@@ -399,7 +464,43 @@ static void routingAndSettingsUIChecks(void) {
     pump(0.05);
     check([[browser valueForKey:@"results"] count]==countBefore,"explorer shows exact note count without ghost duplicate");
 
+    /* Regression: tagging an open note BEFORE creating its folder route relocates it when route is assigned */
+    NSURL *jotillaDir=[syncRoot URLByAppendingPathComponent:@"Progetti/JotillaFork" isDirectory:YES];
+    [fm createDirectoryAtURL:jotillaDir withIntermediateDirectories:YES attributes:nil error:NULL];
+    [app newNote:nil];
+    JNNote *taggedFirst=nil;
+    for(JNNote *n in app.notes.allValues) if(n!=note && n!=preNote) taggedFirst=n;
+    check(taggedFirst!=nil,"create note to tag before route exists");
+    [taggedFirst.editor insertText:@"Contenuto fork" replacementRange:NSMakeRange(0,0)];
+    check([taggedFirst flush:&error],"save note before tagging");
+    answerAlert(@"Save",^(NSWindow *w){ NSTokenField *field=(NSTokenField *)findView(w.contentView,NSTokenField.class); field.objectValue=@[@"jotilla-fork"]; });
+    [taggedFirst showAtPointer:NO activate:YES];
+    check([NSApp.mainMenu performKeyEquivalent:key(taggedFirst.window,@"t",17,NSEventModifierFlagCommand)],"Cmd+T tags note with #jotilla-fork while still in Inbox");
+    NSURL *taggedInboxFile=[[syncRoot URLByAppendingPathComponent:@"Jotilla/Inbox" isDirectory:YES] URLByAppendingPathComponent:taggedFirst.record.filename];
+    check([fm fileExistsAtPath:taggedInboxFile.path],"note stays in Inbox before route is configured");
+
+    NSUInteger totalBeforeRoute=app.store.records.count;
+    check([settings assignTag:@"jotilla-fork" toFolderURL:jotillaDir],"assign #jotilla-fork route in Sync & Folders");
+    NSURL *taggedMovedFile=[jotillaDir URLByAppendingPathComponent:taggedFirst.record.filename];
+    check([fm fileExistsAtPath:taggedMovedFile.path] && ![fm fileExistsAtPath:taggedInboxFile.path],"existing #jotilla-fork note moves immediately to JotillaFork without editing again");
+    check([settings.statusLabel.stringValue containsString:@"moved 1 note"],"settings status reports moved note count");
+
+    [taggedFirst.editor insertText:@" aggiornato" replacementRange:NSMakeRange(taggedFirst.editor.string.length,0)];
+    check([taggedFirst flush:&error],"subsequent edit on rebound note saves cleanly in JotillaFork");
+    check(app.store.records.count==totalBeforeRoute,"no duplicate record created after route assignment + save");
+
+    modes.selectedSegment=2;
+    [browser sidebarMode:modes];
+    pump(0.05);
+    sidebarItems=[browser valueForKey:@"sidebarItems"];
+    NSUInteger jfRow=[sidebarItems indexOfObjectPassingTest:^BOOL(NSDictionary *item,NSUInteger idx,BOOL *stop){ (void)idx;(void)stop;return [item[@"name"] containsString:@"#jotilla-fork"]; }];
+    check(jfRow!=NSNotFound,"#jotilla-fork folder appears in Folders sidebar");
+    [sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:jfRow] byExtendingSelection:NO];
+    pump(0.05);
+    check([[browser valueForKey:@"results"] count]==1,"filtering by #jotilla-fork folder shows relocated note");
+
     [settings.window orderOut:nil];
+
     for(JNNote *n in app.notes.allValues) [n detach];
     [browser.window orderOut:nil];
     [fm removeItemAtURL:base error:NULL];
@@ -544,10 +645,11 @@ static void shortcutsHintUIChecks(void) {
     NSView *bar=[note valueForKey:@"bar"];
     NSButton *dateBtn=[note valueForKey:@"dateButton"];
     NSButton *helpBtn=[note valueForKey:@"helpButton"];
+    NSButton *pinBtn=[note valueForKey:@"pinButton"];
     NSButton *foldBtn=[note valueForKey:@"foldButton"];
     NSButton *closeBtn=[note valueForKey:@"closeButton"];
-    check(bar.subviews.count==4 && dateBtn && helpBtn && foldBtn && closeBtn,"titlebar contains 4 buttons including ?");
-    check(dateBtn.tag==0 && helpBtn.tag==3 && foldBtn.tag==1 && closeBtn.tag==2,"titlebar button tags match expected roles");
+    check(bar.subviews.count==5 && dateBtn && helpBtn && pinBtn && foldBtn && closeBtn,"titlebar contains 5 buttons including ? and pin");
+    check(dateBtn.tag==0 && helpBtn.tag==3 && pinBtn.tag==4 && foldBtn.tag==1 && closeBtn.tag==2,"titlebar button tags match expected roles");
     check([helpBtn.accessibilityLabel isEqual:@"Keyboard shortcuts"],"help button has accessible label");
     check(helpBtn.accessibilityHelp.length>0,"help button exposes shortcut summary for VoiceOver");
     check(helpBtn.toolTip==nil,"help button avoids overlapping native tooltip");
@@ -556,11 +658,16 @@ static void shortcutsHintUIChecks(void) {
     for(NSUInteger i=0;i<sizeof(testWidths)/sizeof(testWidths[0]);++i) {
         check([note resizeTo:NSMakeSize(testWidths[i],240)],"resize note for titlebar layout check");
         [bar layoutSubtreeIfNeeded];
-        NSRect dr=dateBtn.frame, hr=helpBtn.frame, fr=foldBtn.frame, cr=closeBtn.frame;
-        check(!NSIntersectsRect(dr,hr) && !NSIntersectsRect(hr,fr) && !NSIntersectsRect(fr,cr),"titlebar buttons never overlap");
-        check(NSMaxX(dr)<=NSMinX(hr) && NSMaxX(hr)<=NSMinX(fr) && NSMaxX(fr)<=NSMinX(cr),"titlebar buttons ordered left-to-right");
+        NSRect dr=dateBtn.frame, hr=helpBtn.frame, pr=pinBtn.frame, fr=foldBtn.frame, cr=closeBtn.frame;
+        check(!NSIntersectsRect(dr,hr) && !NSIntersectsRect(hr,pr) && !NSIntersectsRect(pr,fr) && !NSIntersectsRect(fr,cr),"titlebar buttons never overlap");
+        check(NSMaxX(dr)<=NSMinX(hr) && NSMaxX(hr)<=NSMinX(pr) && NSMaxX(pr)<=NSMinX(fr) && NSMaxX(fr)<=NSMinX(cr),"titlebar buttons ordered left-to-right");
         check(fabs(NSMaxX(cr)-bar.bounds.size.width)<0.5,"close button stays flush to right edge");
     }
+    check(note.pinned && note.window.level==NSFloatingWindowLevel,"note starts pinned");
+    [pinBtn performClick:nil];
+    check(!note.pinned && note.window.level==NSNormalWindowLevel,"clicking pin button unpins note to normal window level");
+    [pinBtn performClick:nil];
+    check(note.pinned && note.window.level==NSFloatingWindowLevel,"clicking pin button again restores floating window level");
 
     [note resizeTo:NSMakeSize(300,240)];
     [note showAtPointer:NO activate:YES];
@@ -639,6 +746,67 @@ static void shortcutsHintUIChecks(void) {
     check(!hint.visible && !hint.window.parentWindow,"detaching note hides shortcuts hint");
     [app.notes removeAllObjects];
     [NSFileManager.defaultManager removeItemAtURL:root error:NULL];
+}
+
+static void explorerTwoCardAndRichPreviewChecks(void) {
+    NSURL *root=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    [NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *md1=@"---\nid: 20260101-100000-0001\ntitle: Titolo\ntags: [freedom-kit]\n---\n\n# Titolo\n## Sezione\nTesto **bold** *italic* ~~strike~~\n- [ ] todo\n- [x] done\n";
+    NSString *md2=@"---\nid: 20260101-100000-0002\n---\n\nSeconda nota di prova\n";
+    check([md1 writeToURL:[root URLByAppendingPathComponent:@"20260101-100000-0001.md"] atomically:NO encoding:NSUTF8StringEncoding error:NULL],"write first formatted fixture");
+    check([md2 writeToURL:[root URLByAppendingPathComponent:@"20260101-100000-0002.md"] atomically:NO encoding:NSUTF8StringEncoding error:NULL],"write second fixture");
+    NSData *state=[NSJSONSerialization dataWithJSONObject:@{@"sync_root":NSNull.null,@"local_routes":@{},@"window_state":@{@"20260101-100000-0001":@{@"open":@NO},@"20260101-100000-0002":@{@"open":@NO}}} options:0 error:NULL];
+    [state writeToURL:[root URLByAppendingPathComponent:@"local_config.json"] atomically:NO];
+    NSError *error=nil; JNApp *app=[JNApp new]; app.store=[[JNStore alloc] initWithDirectory:root error:&error];
+    check(app.store.records.count==2,"two-card archive loads 2 notes");
+    [app browse:nil]; pump(0.3);
+    JNBrowser *browser=[app valueForKey:@"browser"]; NSCollectionView *cards=[browser valueForKey:@"cards"];
+    check([cards numberOfItemsInSection:0]==2,"explorer displays 2 cards");
+    NSCollectionViewLayoutAttributes *a0=[cards.collectionViewLayout layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:0]];
+    NSCollectionViewLayoutAttributes *a1=[cards.collectionViewLayout layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:1 inSection:0]];
+    check(a0!=nil && a1!=nil,"two-card layout attributes exist");
+    NSRect f0=a0.frame, f1=a1.frame;
+    check(fabs(NSMinY(f0)-NSMinY(f1))<1 && NSMinX(f0)<1 && NSMinX(f1)>=NSMaxX(f0)+3.5 && NSMaxX(f1)<=cards.bounds.size.width+1,
+          "two cards align side by side in 2 columns on initial open");
+    NSView *cardView=nil;
+    for(NSCollectionViewItem *item in cards.visibleItems) {
+        NSDictionary *entry=[item.view valueForKey:@"entry"];
+        if([entry[@"id"] isEqual:@"20260101-100000-0001"]) { cardView=item.view; break; }
+    }
+    check(cardView!=nil,"formatted card is visible");
+    NSDictionary *preview=[cardView valueForKey:@"preview"];
+    NSAttributedString *attributed=preview[@"attributed"];
+    check(attributed!=nil && attributed.length>0,"card preview includes attributed markdown");
+    NSUInteger h1Idx=[attributed.string rangeOfString:@"Titolo"].location;
+    NSUInteger bodyIdx=[attributed.string rangeOfString:@"Testo"].location;
+    NSUInteger boldIdx=[attributed.string rangeOfString:@"bold"].location;
+    NSUInteger strikeIdx=[attributed.string rangeOfString:@"strike"].location;
+    NSFont *h1Font=[attributed attribute:NSFontAttributeName atIndex:h1Idx effectiveRange:NULL];
+    NSFont *bodyFont=[attributed attribute:NSFontAttributeName atIndex:bodyIdx effectiveRange:NULL];
+    NSFont *boldFont=[attributed attribute:NSFontAttributeName atIndex:boldIdx effectiveRange:NULL];
+    check(h1Font.pointSize>bodyFont.pointSize,"card preview keeps heading size larger than body");
+    check(([NSFontManager.sharedFontManager traitsOfFont:boldFont]&NSBoldFontMask)!=0,"card preview preserves bold text");
+    check([[attributed attribute:NSStrikethroughStyleAttributeName atIndex:strikeIdx effectiveRange:NULL] integerValue]!=0,"card preview preserves strikethrough");
+    NSTableView *sidebar=[browser valueForKey:@"sidebar"];
+    [sidebar layoutSubtreeIfNeeded];
+    NSTableRowView *rowView=[sidebar rowViewAtRow:0 makeIfNecessary:NO];
+    check(rowView!=nil && [NSStringFromClass(rowView.class) isEqualToString:@"JNSidebarRowView"] &&
+          rowView.interiorBackgroundStyle==NSBackgroundStyleNormal,"sidebar uses custom high-contrast row highlight without white inversion");
+    NSTableCellView *selCell=[sidebar viewAtColumn:0 row:0 makeIfNecessary:NO];
+    NSTextField *selField=[selCell isKindOfClass:NSTableCellView.class] ? selCell.textField : (NSTextField *)selCell;
+    [selCell layoutSubtreeIfNeeded];
+    NSColor *selRGB=[selField.textColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    check(selField!=nil && selRGB.brightnessComponent<0.4 &&
+          [selField.font.fontDescriptor objectForKey:NSFontTraitsAttribute][NSFontWeightTrait]!=nil,"selected sidebar row uses crisp dark ink");
+    check(fabs(NSMidY(selField.frame)-NSMidY(selCell.bounds))<=1.5,"sidebar label is vertically centered inside row");
+    if(sidebar.numberOfRows>1) {
+        NSTableCellView *otherCell=[sidebar viewAtColumn:0 row:1 makeIfNecessary:NO];
+        NSTextField *otherField=[otherCell isKindOfClass:NSTableCellView.class] ? otherCell.textField : (NSTextField *)otherCell;
+        double wSel=[[selField.font.fontDescriptor objectForKey:NSFontTraitsAttribute][NSFontWeightTrait] doubleValue];
+        double wOther=[[otherField.font.fontDescriptor objectForKey:NSFontTraitsAttribute][NSFontWeightTrait] doubleValue];
+        check(wSel>wOther,"selected sidebar label uses heavier weight than unselected rows");
+    }
+    [browser windowShouldClose:browser.window]; [NSFileManager.defaultManager removeItemAtURL:root error:NULL];
 }
 
 static void profile(void) {
@@ -768,6 +936,9 @@ int main(void) { @autoreleasepool {
     note.editor.selectedRange=NSMakeRange(note.editor.string.length,0); check([note insertNewlineWithShift:NO] && [note.editor.string hasSuffix:@"\n☐ "],"Enter continues checklist unchecked");
     check([[note.editor.typingAttributes objectForKey:NSStrikethroughStyleAttributeName] integerValue]==0,"new item does not inherit strike");
     check([note insertNewlineWithShift:NO] && [note.editor.string hasSuffix:@"\n"],"Enter on empty checklist exits");
+    setText(note,@"☑ Checked item"); note.editor.selectedRange=NSMakeRange(note.editor.string.length,0);
+    check([note insertNewlineWithShift:YES] && [note.editor.string isEqual:@"☑ Checked item\n"] &&
+          [[note.editor.typingAttributes objectForKey:NSStrikethroughStyleAttributeName] integerValue]==0,"Shift Enter on checklist inserts plain empty line below");
     setText(note,@"☐ Item"); note.editor.selectedRange=NSMakeRange(2,0); [note.editor doCommandBySelector:@selector(deleteBackward:)]; check([note.editor.string isEqual:@"Item"],"Backspace removes checklist marker");
     setText(note,@"#Project\nBody"); note.editor.selectedRange=NSMakeRange(8,0); NSString *oldTitle=note.record.title;
     check([note insertNewlineWithShift:YES] && [note.record.title isEqual:@"Project"] && [note.editor.string isEqual:@"Body"],"title promotion removes first line");
@@ -860,6 +1031,7 @@ int main(void) { @autoreleasepool {
     routingAndSettingsUIChecks();
     fileWatcherAndConflictUIChecks();
     shortcutsHintUIChecks();
+    explorerTwoCardAndRichPreviewChecks();
     if(getenv("JOTILLA_PROFILE")) profile();
     printf("PASS: %u native UI checks.\n",checks);
 } return 0; }

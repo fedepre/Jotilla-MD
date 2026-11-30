@@ -60,7 +60,7 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
 }
 @end
 @interface JNBarButton : NSButton
-@property(nonatomic) BOOL hovered, folded, assigned;
+@property(nonatomic) BOOL hovered, folded, assigned, pinned;
 @property(nonatomic, strong) NSColor *ink;
 @property(nonatomic, copy, nullable) void (^onHoverChanged)(BOOL hovered);
 @end
@@ -90,6 +90,55 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
         [p lineToPoint:NSMakePoint(16.0,17.6)];
         [_ink setFill];
         [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(15.2,19.7,1.6,1.6)] fill];
+    } else if(self.tag==4) {
+        NSColor *lineColor = _pinned ? _ink : [_ink colorWithAlphaComponent:0.75];
+        [lineColor setStroke];
+        NSBezierPath *ground = [NSBezierPath bezierPath];
+        ground.lineWidth = 1.15;
+        ground.lineCapStyle = NSLineCapStyleRound;
+        [ground moveToPoint:NSMakePoint(10.5, 22.0)];
+        [ground lineToPoint:NSMakePoint(21.5, 22.0)];
+        [ground stroke];
+
+        NSBezierPath *body = [NSBezierPath bezierPath];
+        body.lineWidth = 1.15;
+        body.lineCapStyle = NSLineCapStyleRound;
+        body.lineJoinStyle = NSLineJoinStyleRound;
+        [body moveToPoint:NSMakePoint(-3.2, -9.6)];
+        [body lineToPoint:NSMakePoint(3.2, -9.6)];
+        [body lineToPoint:NSMakePoint(2.2, -8.5)];
+        [body lineToPoint:NSMakePoint(2.2, -5.0)];
+        [body lineToPoint:NSMakePoint(3.8, -3.2)];
+        [body lineToPoint:NSMakePoint(-3.8, -3.2)];
+        [body lineToPoint:NSMakePoint(-2.2, -5.0)];
+        [body lineToPoint:NSMakePoint(-2.2, -8.5)];
+        [body closePath];
+
+        NSBezierPath *needle = [NSBezierPath bezierPath];
+        needle.lineWidth = 1.15;
+        needle.lineCapStyle = NSLineCapStyleRound;
+        [needle moveToPoint:NSMakePoint(0.0, -3.2)];
+        [needle lineToPoint:NSMakePoint(0.0, 0.0)];
+
+        [NSGraphicsContext saveGraphicsState];
+        NSAffineTransform *t = [NSAffineTransform transform];
+        if (_pinned) {
+            [t translateXBy:16.0 yBy:22.0];
+        } else {
+            [t translateXBy:16.0 yBy:14.8];
+            [t rotateByDegrees:28.0];
+            [t translateXBy:0.0 yBy:4.8];
+        }
+        [t concat];
+        if (_pinned) {
+            [[_ink colorWithAlphaComponent:0.22] setFill];
+            [body fill];
+        }
+        [_ink setStroke];
+        [body stroke];
+        [needle stroke];
+        [NSGraphicsContext restoreGraphicsState];
+        return;
     } else { [p moveToPoint:NSMakePoint(12,12)]; [p lineToPoint:NSMakePoint(20,20)]; [p moveToPoint:NSMakePoint(20,12)]; [p lineToPoint:NSMakePoint(12,20)]; }
     [p stroke];
 }
@@ -111,7 +160,7 @@ NSRect JNConstrainFrame(NSRect frame, NSRect visible) {
 - (void)drawRect:(NSRect)dirty {
     [self.paper setFill]; NSRectFill(NSIntersectionRect(dirty,self.bounds));
     NSMutableParagraphStyle *style=[NSMutableParagraphStyle new]; style.lineBreakMode=NSLineBreakByTruncatingTail;
-    [self.caption drawInRect:NSMakeRect(36,7,MAX(0,self.bounds.size.width-138),22)
+    [self.caption drawInRect:NSMakeRect(36,7,MAX(0,self.bounds.size.width-170),22)
         withAttributes:@{NSFontAttributeName:JNFont(14,YES), NSForegroundColorAttributeName:self.ink, NSParagraphStyleAttributeName:style}];
     [NSColor.blackColor setFill]; NSRectFill(NSMakeRect(0,31,self.bounds.size.width,1));
 }
@@ -209,20 +258,21 @@ static const CGFloat kConflictBarHeight = 28.0;
     NSButton *_conflictPrimaryButton, *_conflictSecondaryButton;
     NSScrollView *_scroll;
     NSTimer *_saveTimer;
-    BOOL _dirty, _layoutDirty, _ready, _collapsed, _transforming;
+    BOOL _dirty, _layoutDirty, _ready, _collapsed, _pinned, _transforming;
     BOOL _externalConflict, _externalDeleted;
     CGFloat _expandedHeight;
     NSInteger _palette, _color;
     BOOL _saveFailed, _scrolling;
     JNPalette *_picker;
     JNShortcutsHint *_shortcutsHint;
-    JNBarButton *_foldButton, *_dateButton, *_helpButton, *_closeButton;
+    JNBarButton *_foldButton, *_dateButton, *_helpButton, *_pinButton, *_closeButton;
     NSTextStorage *_measureText;
     NSLayoutManager *_measureLayout;
     NSTextContainer *_measureContainer;
 }
 - (BOOL)scrolling { return _scrolling; }
 - (BOOL)collapsed { return _collapsed; }
+- (BOOL)pinned { return _pinned; }
 - (BOOL)dirty { return _dirty; }
 - (BOOL)externalConflict { return _externalConflict; }
 - (BOOL)externalDeleted { return _externalDeleted; }
@@ -248,21 +298,22 @@ static const CGFloat kConflictBarHeight = 28.0;
     if (!(self = [super initWithWindow:panel])) return nil;
     _record = record; _app = app; _expandedHeight = height;
     _scrolling=[(fresh ? app.store.preferences[@"scroll"] : s[@"scroll"]) boolValue];
+    _pinned = s[@"pinned"] ? [s[@"pinned"] boolValue] : YES;
     _palette = bounded(s[@"palette"],0,0,PALETTE_COUNT-1);
     _color = bounded(s[@"color"],0,0,PALETTE_SIZES[_palette]-1);
-    panel.appearance=[NSAppearance appearanceNamed:NSAppearanceNameAqua]; panel.title = @"Jotilla"; panel.hasShadow=YES; panel.level = NSFloatingWindowLevel;
+    panel.appearance=[NSAppearance appearanceNamed:NSAppearanceNameAqua]; panel.title = @"Jotilla"; panel.hasShadow=YES; panel.level = _pinned ? NSFloatingWindowLevel : NSNormalWindowLevel;
     panel.hidesOnDeactivate = NO; panel.releasedWhenClosed = NO; panel.delegate = self;
-    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenNone;
     panel.minSize = NSMakeSize(180,100); panel.alphaValue = bounded(s[@"opacity"],100,60,100)/100.0;
     _bar = [[JNBar alloc] initWithFrame:NSMakeRect(0,height-32,width,32)];
     _bar.note = self; _bar.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
     [panel.contentView addSubview:_bar];
-    NSArray *actions = @[NSStringFromSelector(@selector(chooseDate:)),NSStringFromSelector(@selector(toggleShortcutsHint:)),NSStringFromSelector(@selector(fold:)),NSStringFromSelector(@selector(close))];
-    NSInteger tags[] = {0, 3, 1, 2};
-    CGFloat xs[] = {0, width - 96, width - 64, width - 32};
-    NSArray *tips = @[@"Assign a day", NSNull.null, @"Fold or expand", @"Close and keep in archive"];
-    NSArray *a11yLabels = @[@"Assign a day", @"Keyboard shortcuts", @"Fold or expand", @"Close and keep in archive"];
-    for (NSUInteger i = 0; i < 4; ++i) {
+    NSArray *actions = @[NSStringFromSelector(@selector(chooseDate:)),NSStringFromSelector(@selector(toggleShortcutsHint:)),NSStringFromSelector(@selector(togglePin:)),NSStringFromSelector(@selector(fold:)),NSStringFromSelector(@selector(close))];
+    NSInteger tags[] = {0, 3, 4, 1, 2};
+    CGFloat xs[] = {0, width - 128, width - 96, width - 64, width - 32};
+    NSArray *tips = @[@"Assign a day", NSNull.null, @"Pinned on top — click to unpin", @"Fold or expand", @"Close and keep in archive"];
+    NSArray *a11yLabels = @[@"Assign a day", @"Keyboard shortcuts", @"Pin note on top", @"Fold or expand", @"Close and keep in archive"];
+    for (NSUInteger i = 0; i < 5; ++i) {
         JNBarButton *button = [[JNBarButton alloc] initWithFrame:NSMakeRect(xs[i], 0, 32, 32)];
         button.target = self;
         button.action = NSSelectorFromString(actions[i]);
@@ -280,6 +331,8 @@ static const CGFloat kConflictBarHeight = 28.0;
             _helpButton = button;
         } else if (tags[i] == 0) {
             _dateButton = button;
+        } else if (tags[i] == 4) {
+            _pinButton = button;
         } else if (tags[i] == 1) {
             _foldButton = button;
         } else if (tags[i] == 2) {
@@ -414,7 +467,8 @@ static const CGFloat kConflictBarHeight = 28.0;
     _bar.caption = conflictHeader ? (_externalDeleted ? @"Removed externally" : @"Changed externally") : (_saveFailed ? @"Save failed — retry from menu" : caption);
     _bar.needsDisplay = YES;
     for (JNBarButton *button in _bar.subviews) { button.ink=_bar.ink; button.needsDisplay=YES; }
-    _foldButton.folded=_collapsed; _dateButton.assigned=_record.day!=0;
+    _foldButton.folded=_collapsed; _pinButton.pinned=_pinned; _dateButton.assigned=_record.day!=0;
+    _pinButton.toolTip=_pinned ? @"Pinned on top — click to unpin" : @"Unpinned — click to keep on top";
     _dateButton.toolTip=_record.day ? [NSString stringWithFormat:@"%04lu-%02lu-%02lu — change day",(unsigned long)(_record.day/10000),(unsigned long)(_record.day/100%100),(unsigned long)(_record.day%100)] : @"Assign a day";
 }
 - (void)schedule {
@@ -510,7 +564,7 @@ static const CGFloat kConflictBarHeight = 28.0;
     NSMutableDictionary *s = _record.settings;
     s[@"mac_x"] = @((NSInteger)llround(frame.origin.x)).stringValue; s[@"mac_y"] = @((NSInteger)llround(frame.origin.y)).stringValue;
     s[@"mac_width"] = @((NSInteger)llround(frame.size.width)).stringValue; s[@"mac_height"] = @((NSInteger)llround(_expandedHeight)).stringValue;
-    s[@"open"] = @"1"; s[@"collapsed"] = _collapsed ? @"1" : @"0";
+    s[@"open"] = @"1"; s[@"collapsed"] = _collapsed ? @"1" : @"0"; s[@"pinned"] = _pinned ? @"1" : @"0";
     s[@"palette"] = @(_palette).stringValue; s[@"color"] = @(_color).stringValue;
     s[@"scroll"] = _scrolling ? @"1" : @"0";
     s[@"opacity"] = @((int)round(self.window.alphaValue*100)).stringValue;
@@ -668,6 +722,13 @@ static const CGFloat kConflictBarHeight = 28.0;
     [self detach]; [self.app closeNote:self]; return YES;
 }
 - (void)close { if ([self windowShouldClose:self.window]) [self.window close]; }
+- (void)togglePin:(id)sender {
+    (void)sender;
+    _pinned = !_pinned;
+    self.window.level = _pinned ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    [self applyTheme];
+    [self geometryChanged];
+}
 - (void)fold:(id)sender {
     (void)sender; [_shortcutsHint hide]; NSRect f = self.window.frame;
     if (!_collapsed) _expandedHeight = f.size.height;
@@ -725,7 +786,7 @@ static const CGFloat kConflictBarHeight = 28.0;
         [self prepareMeasure]; [_measureText setAttributedString:_editor.textStorage]; CGFloat beforeHeight=[self measuredHeightAtWidth:size.width];
         NSMutableAttributedString *candidate=[_editor.textStorage mutableCopy]; [candidate replaceCharactersInRange:range withAttributedString:replacement];
         [_measureText setAttributedString:candidate]; CGFloat afterHeight=[self measuredHeightAtWidth:size.width];
-        if(afterHeight>size.height+0.5 && afterHeight>=beforeHeight && candidate.length>=_editor.string.length) { NSBeep(); return; }
+        if(afterHeight>size.height+0.5 && afterHeight>beforeHeight+0.5 && candidate.length>=_editor.string.length) { NSBeep(); return; }
     }
     [[_editor.undoManager prepareWithInvocationTarget:self] replaceRange:NSMakeRange(range.location,nextLength) with:before];
     [_editor.textStorage replaceCharactersInRange:range withAttributedString:replacement]; _measureText=nil;
@@ -747,22 +808,54 @@ static const CGFloat kConflictBarHeight = 28.0;
     NSColor *ink = [self currentInk];
     if (range.length == 0) {
         MdBlockType bt = (MdBlockType)[(_editor.typingAttributes[JNBlockTypeAttributeName] ?: @(MD_BLOCK_PARAGRAPH)) integerValue];
-        uint8_t cur = (uint8_t)[(_editor.typingAttributes[JNInlineStyleAttributeName] ?: @(MD_STYLE_NONE)) unsignedCharValue];
+        uint8_t cur = JNInferInlineStyle(_editor.typingAttributes, bt);
         uint8_t next = (uint8_t)(cur ^ bit);
         [self setTypingStyle:JNMarkdownAttributes(bt, next, ink)];
         return;
     }
 
     NSString *str = _editor.string;
-    NSDictionary *firstAttrs = [_editor.textStorage attributesAtIndex:range.location effectiveRange:NULL];
-    uint8_t firstStyle = (uint8_t)[(firstAttrs[JNInlineStyleAttributeName] ?: @(MD_STYLE_NONE)) unsignedCharValue];
-    BOOL remove = (firstStyle & bit) != 0;
+    NSCharacterSet *nonWS = NSCharacterSet.whitespaceAndNewlineCharacterSet.invertedSet;
+    __block BOOL foundContent = NO, allContentHaveBit = YES;
+    __block BOOL foundNonWS = NO, allNonWSHaveBit = YES;
+    [_editor.textStorage enumerateAttributesInRange:range options:0 usingBlock:^(NSDictionary<NSAttributedStringKey,id> *attrs, NSRange sub, BOOL *stop) {
+        (void)stop;
+        MdBlockType bt = (MdBlockType)[(attrs[JNBlockTypeAttributeName] ?: @(MD_BLOCK_PARAGRAPH)) integerValue];
+        uint8_t cur = JNInferInlineStyle(attrs, bt);
+        NSUInteger pos = sub.location;
+        NSUInteger end = NSMaxRange(sub);
+        while (pos < end) {
+            NSRange lineRange = [str lineRangeForRange:NSMakeRange(pos, 0)];
+            BOOL hasNL = lineRange.length > 0 && [str characterAtIndex:NSMaxRange(lineRange) - 1] == '\n';
+            NSUInteger contentEnd = NSMaxRange(lineRange) - (hasNL ? 1 : 0);
+            NSUInteger segEnd = MIN(end, NSMaxRange(lineRange));
+
+            NSUInteger indent = 0, pLen = 0;
+            if (lineHasCheckbox(str, NSMakeRange(lineRange.location, contentEnd - lineRange.location), &indent, NULL, &pLen)) {
+                NSUInteger prefixEnd = lineRange.location + indent + pLen;
+                if (pos < prefixEnd) pos = MIN(segEnd, prefixEnd);
+            }
+            NSUInteger bodyEnd = MIN(segEnd, contentEnd);
+            if (pos < bodyEnd) {
+                foundContent = YES;
+                if ((cur & bit) == 0) allContentHaveBit = NO;
+                NSString *chunk = [str substringWithRange:NSMakeRange(pos, bodyEnd - pos)];
+                if ([chunk rangeOfCharacterFromSet:nonWS].location != NSNotFound) {
+                    foundNonWS = YES;
+                    if ((cur & bit) == 0) allNonWSHaveBit = NO;
+                }
+            }
+            pos = segEnd;
+        }
+    }];
+    if (!foundContent) return;
+    BOOL remove = foundNonWS ? allNonWSHaveBit : allContentHaveBit;
 
     NSMutableAttributedString *selection = [[NSMutableAttributedString alloc] initWithAttributedString:[_editor.textStorage attributedSubstringFromRange:range]];
     [_editor.textStorage enumerateAttributesInRange:range options:0 usingBlock:^(NSDictionary<NSAttributedStringKey,id> *attrs, NSRange sub, BOOL *stop) {
         (void)stop;
         MdBlockType bt = (MdBlockType)[(attrs[JNBlockTypeAttributeName] ?: @(MD_BLOCK_PARAGRAPH)) integerValue];
-        uint8_t cur = (uint8_t)[(attrs[JNInlineStyleAttributeName] ?: @(MD_STYLE_NONE)) unsignedCharValue];
+        uint8_t cur = JNInferInlineStyle(attrs, bt);
         uint8_t next = remove ? (uint8_t)(cur & (uint8_t)(~bit)) : (uint8_t)(cur | bit);
 
         NSUInteger pos = sub.location;
@@ -774,8 +867,7 @@ static const CGFloat kConflictBarHeight = 28.0;
             NSUInteger segEnd = MIN(end, NSMaxRange(lineRange));
 
             NSUInteger indent = 0, pLen = 0;
-            BOOL checked = NO;
-            if (lineHasCheckbox(str, NSMakeRange(lineRange.location, contentEnd - lineRange.location), &indent, &checked, &pLen)) {
+            if (lineHasCheckbox(str, NSMakeRange(lineRange.location, contentEnd - lineRange.location), &indent, NULL, &pLen)) {
                 NSUInteger prefixEnd = lineRange.location + indent + pLen;
                 if (pos < prefixEnd) {
                     NSUInteger pChunkEnd = MIN(segEnd, prefixEnd);
@@ -784,9 +876,17 @@ static const CGFloat kConflictBarHeight = 28.0;
                     pos = pChunkEnd;
                 }
             }
-            if (pos < segEnd) {
-                NSRange localBody = NSMakeRange(pos - range.location, segEnd - pos);
+            NSUInteger bodyEnd = MIN(segEnd, contentEnd);
+            if (pos < bodyEnd) {
+                NSRange localBody = NSMakeRange(pos - range.location, bodyEnd - pos);
                 [selection setAttributes:JNMarkdownAttributes(bt, next, ink) range:localBody];
+                pos = bodyEnd;
+            }
+            if (pos < segEnd) {
+                NSRange localNL = NSMakeRange(pos - range.location, segEnd - pos);
+                NSMutableDictionary *nlAttrs = [JNMarkdownAttributes(bt, MD_STYLE_NONE, ink) mutableCopy];
+                if (bt == MD_BLOCK_CHECKBOX_CHECKED) nlAttrs[NSStrikethroughStyleAttributeName] = @(0);
+                [selection setAttributes:nlAttrs range:localNL];
                 pos = segEnd;
             }
         }
@@ -990,11 +1090,34 @@ static const CGFloat kConflictBarHeight = 28.0;
     NSColor *ink = [self currentInk];
     BOOL start=shift && [whole isEqual:@"*"] && selection.location==NSMaxRange(line);
     NSUInteger indent = 0, pLen = 0;
+    BOOL checked = NO;
     BOOL hasNL = line.length > 0 && [text.string characterAtIndex:NSMaxRange(line) - 1] == '\n';
     NSUInteger contentEnd = NSMaxRange(line) - (hasNL ? 1 : 0);
-    BOOL todo = lineHasCheckbox(text.string, NSMakeRange(line.location, contentEnd - line.location), &indent, NULL, &pLen);
+    BOOL todo = lineHasCheckbox(text.string, NSMakeRange(line.location, contentEnd - line.location), &indent, &checked, &pLen);
 
-    if (start || (todo && prefix.length >= indent + pLen)) {
+    if (shift && todo && prefix.length >= indent + pLen) {
+        NSMutableAttributedString *replacement = [NSMutableAttributedString new];
+        [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n"
+                                                                            attributes:JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, ink)]];
+        NSRange replaceTarget = NSMakeRange(selection.location, contentEnd - selection.location);
+        if (selection.location < contentEnd) {
+            MdBlockType srcBlock = checked ? MD_BLOCK_CHECKBOX_CHECKED : MD_BLOCK_CHECKBOX_UNCHECKED;
+            [text.textStorage enumerateAttributesInRange:replaceTarget options:0 usingBlock:^(NSDictionary<NSAttributedStringKey,id> *attrs, NSRange sub, BOOL *stop) {
+                (void)stop;
+                uint8_t st = JNInferInlineStyle(attrs, srcBlock);
+                [replacement appendAttributedString:[[NSAttributedString alloc] initWithString:[text.string substringWithRange:sub]
+                                                                                    attributes:JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, st, ink)]];
+            }];
+        }
+        [text breakUndoCoalescing];
+        [self replaceRange:replaceTarget with:replacement];
+        NSUInteger newCaret = MIN(selection.location + 1, text.string.length);
+        text.selectedRange = NSMakeRange(newCaret, 0);
+        text.typingAttributes = JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, ink);
+        return YES;
+    }
+
+    if (start || (!shift && todo && prefix.length >= indent + pLen)) {
         NSRange range;
         NSMutableAttributedString *value = [NSMutableAttributedString new];
         if (start) {
@@ -1255,6 +1378,8 @@ static const CGFloat kConflictBarHeight = 28.0;
     for (NSUInteger i=0;i<names.count;++i) { NSMenuItem *item = [menu addItemWithTitle:names[i] action:actions[i] keyEquivalent:@""]; item.target = self; }
     NSMenuItem *scrolling=[menu addItemWithTitle:@"Scrollable text" action:@selector(toggleScrolling:) keyEquivalent:@""];
     scrolling.target=self; scrolling.state=_scrolling ? NSControlStateValueOn : NSControlStateValueOff;
+    NSMenuItem *pinItem=[menu addItemWithTitle:@"Pin on top" action:@selector(togglePin:) keyEquivalent:@""];
+    pinItem.target=self; pinItem.state=_pinned ? NSControlStateValueOn : NSControlStateValueOff;
     [menu addItem:NSMenuItem.separatorItem];
     NSArray *styles = @[@"Bold",@"Italic",@"Underline",@"Strikethrough"];
     for (NSUInteger i=0;i<styles.count;++i) { NSMenuItem *item = [menu addItemWithTitle:styles[i] action:@selector(format:) keyEquivalent:@""]; item.target = self; item.tag = (NSInteger)i+1; }

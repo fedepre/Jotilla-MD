@@ -17,8 +17,9 @@ static CGFloat fontSizeForBlock(MdBlockType blockType) {
     }
 }
 
-NSFont *JNMarkdownFont(MdBlockType blockType, uint8_t style) {
-    CGFloat size = fontSizeForBlock(blockType);
+static NSFont *markdownFontScaled(MdBlockType blockType, uint8_t style, CGFloat scale) {
+    CGFloat effectiveScale = (scale > 0.0) ? scale : 1.0;
+    CGFloat size = round(fontSizeForBlock(blockType) * effectiveScale * 2.0) / 2.0;
     BOOL bold = isHeadingBlock(blockType) || (style & MD_STYLE_BOLD) != 0;
     NSFontWeight weight = bold ? NSFontWeightBold : NSFontWeightRegular;
     NSFont *font = [NSFont monospacedSystemFontOfSize:size weight:weight];
@@ -43,11 +44,11 @@ NSFont *JNMarkdownFont(MdBlockType blockType, uint8_t style) {
     return font;
 }
 
-NSDictionary<NSAttributedStringKey, id> *JNMarkdownAttributes(MdBlockType blockType, uint8_t style, NSColor *ink) {
+static NSDictionary<NSAttributedStringKey, id> *markdownAttributesScaled(MdBlockType blockType, uint8_t style, NSColor *ink, CGFloat scale) {
     BOOL underline = (style & MD_STYLE_UNDERLINE) != 0;
     BOOL strike = (style & MD_STYLE_STRIKE) != 0 || blockType == MD_BLOCK_CHECKBOX_CHECKED;
     return @{
-        NSFontAttributeName: JNMarkdownFont(blockType, style),
+        NSFontAttributeName: markdownFontScaled(blockType, style, scale),
         NSForegroundColorAttributeName: ink ?: NSColor.blackColor,
         JNBlockTypeAttributeName: @(blockType),
         JNInlineStyleAttributeName: @(style),
@@ -56,21 +57,29 @@ NSDictionary<NSAttributedStringKey, id> *JNMarkdownAttributes(MdBlockType blockT
     };
 }
 
-NSAttributedString *JNMarkdownToAttributedString(const char *markdown, size_t len, NSColor *ink) {
+NSFont *JNMarkdownFont(MdBlockType blockType, uint8_t style) {
+    return markdownFontScaled(blockType, style, 1.0);
+}
+
+NSDictionary<NSAttributedStringKey, id> *JNMarkdownAttributes(MdBlockType blockType, uint8_t style, NSColor *ink) {
+    return markdownAttributesScaled(blockType, style, ink, 1.0);
+}
+
+NSAttributedString *JNMarkdownToAttributedStringScaled(const char *markdown, size_t len, NSColor *ink, CGFloat scale) {
     if (!markdown || !len) {
         return [[NSAttributedString alloc] initWithString:@""];
     }
     MdBlockList blocks;
     if (md_format_parse(markdown, len, &blocks) != MD_OK) {
         NSString *fallback = [[NSString alloc] initWithBytes:markdown length:len encoding:NSUTF8StringEncoding] ?: @"";
-        return [[NSAttributedString alloc] initWithString:fallback attributes:JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, ink)];
+        return [[NSAttributedString alloc] initWithString:fallback attributes:markdownAttributesScaled(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, ink, scale)];
     }
     NSMutableAttributedString *result = [NSMutableAttributedString new];
     MdBlockType prevType = MD_BLOCK_PARAGRAPH;
     for (size_t bi = 0; bi < blocks.count; ++bi) {
         const MdBlock *blk = &blocks.items[bi];
         if (bi > 0) {
-            NSDictionary *nlAttrs = JNMarkdownAttributes(prevType, MD_STYLE_NONE, ink);
+            NSDictionary *nlAttrs = markdownAttributesScaled(prevType, MD_STYLE_NONE, ink, scale);
             if (prevType == MD_BLOCK_CHECKBOX_CHECKED) {
                 NSMutableDictionary *clean = [nlAttrs mutableCopy];
                 clean[NSStrikethroughStyleAttributeName] = @(0);
@@ -84,7 +93,7 @@ NSAttributedString *JNMarkdownToAttributedString(const char *markdown, size_t le
                 [prefix appendString:@" "];
             }
             [prefix appendString:(blk->type == MD_BLOCK_CHECKBOX_CHECKED) ? @"\u2611 " : @"\u2610 "];
-            NSMutableDictionary *prefixAttrs = [JNMarkdownAttributes(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, ink) mutableCopy];
+            NSMutableDictionary *prefixAttrs = [markdownAttributesScaled(MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, ink, scale) mutableCopy];
             prefixAttrs[JNBlockTypeAttributeName] = @(blk->type);
             [result appendAttributedString:[[NSAttributedString alloc] initWithString:prefix attributes:prefixAttrs]];
         }
@@ -93,7 +102,7 @@ NSAttributedString *JNMarkdownToAttributedString(const char *markdown, size_t le
             if (!sp->len) continue;
             NSString *str = [[NSString alloc] initWithBytes:sp->text length:sp->len encoding:NSUTF8StringEncoding];
             if (!str) continue;
-            [result appendAttributedString:[[NSAttributedString alloc] initWithString:str attributes:JNMarkdownAttributes(blk->type, sp->style, ink)]];
+            [result appendAttributedString:[[NSAttributedString alloc] initWithString:str attributes:markdownAttributesScaled(blk->type, sp->style, ink, scale)]];
         }
         prevType = blk->type;
     }
@@ -101,7 +110,11 @@ NSAttributedString *JNMarkdownToAttributedString(const char *markdown, size_t le
     return result;
 }
 
-static uint8_t inferInlineStyle(NSDictionary<NSAttributedStringKey, id> *attrs, MdBlockType blockType) {
+NSAttributedString *JNMarkdownToAttributedString(const char *markdown, size_t len, NSColor *ink) {
+    return JNMarkdownToAttributedStringScaled(markdown, len, ink, 1.0);
+}
+
+uint8_t JNInferInlineStyle(NSDictionary<NSAttributedStringKey, id> *attrs, MdBlockType blockType) {
     NSNumber *explicit = attrs[JNInlineStyleAttributeName];
     if (explicit) {
         return (uint8_t)[explicit unsignedCharValue];
@@ -232,7 +245,7 @@ NSString *JNAttributedStringToMarkdown(NSAttributedString *text) {
                 NSString *sub = [rawStr substringWithRange:range];
                 NSData *utf8 = [sub dataUsingEncoding:NSUTF8StringEncoding];
                 if (!utf8.length) return;
-                uint8_t st = inferInlineStyle(attrs, blockType);
+                uint8_t st = JNInferInlineStyle(attrs, blockType);
                 [lineBytes appendData:utf8];
                 NSUInteger prevLen = lineStyles.length;
                 [lineStyles increaseLengthBy:utf8.length];

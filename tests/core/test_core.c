@@ -517,6 +517,72 @@ static void test_set_extra_yaml(void) {
     md_doc_free(&doc);
 }
 
+static void test_format_interleaved_styles(void) {
+    /* User regression: underline + italic wrapping partial bold segments */
+    const char *user_line =
+        "- [ ] *<u>**in nomi dei file che genera hanno la data e va bene, possiamo** inserisce **anche il titolo della nota?**</u>*\n";
+    MdBlockList blocks;
+    CHECK(md_format_parse(user_line, strlen(user_line), &blocks) == MD_OK);
+    CHECK(blocks.count == 1);
+    CHECK(blocks.items[0].type == MD_BLOCK_CHECKBOX_UNCHECKED);
+    CHECK(blocks.items[0].span_count == 3);
+    CHECK_STR_EQ(blocks.items[0].spans[0].text, "in nomi dei file che genera hanno la data e va bene, possiamo");
+    CHECK(blocks.items[0].spans[0].style == (MD_STYLE_BOLD | MD_STYLE_ITALIC | MD_STYLE_UNDERLINE));
+    CHECK_STR_EQ(blocks.items[0].spans[1].text, " inserisce ");
+    CHECK(blocks.items[0].spans[1].style == (MD_STYLE_ITALIC | MD_STYLE_UNDERLINE));
+    CHECK_STR_EQ(blocks.items[0].spans[2].text, "anche il titolo della nota?");
+    CHECK(blocks.items[0].spans[2].style == (MD_STYLE_BOLD | MD_STYLE_ITALIC | MD_STYLE_UNDERLINE));
+
+    char *ser = NULL;
+    CHECK(md_format_serialize(&blocks, &ser, NULL) == MD_OK);
+    MdBlockList rt1;
+    CHECK(md_format_parse(ser, strlen(ser), &rt1) == MD_OK);
+    char *ser2 = NULL;
+    CHECK(md_format_serialize(&rt1, &ser2, NULL) == MD_OK);
+    CHECK_STR_EQ(ser, ser2);
+    CHECK(rt1.count == 1 && rt1.items[0].span_count == 3);
+    CHECK_STR_EQ(rt1.items[0].spans[0].text, "in nomi dei file che genera hanno la data e va bene, possiamo");
+    CHECK_STR_EQ(rt1.items[0].spans[1].text, " inserisce ");
+    CHECK_STR_EQ(rt1.items[0].spans[2].text, "anche il titolo della nota?");
+    free(ser);
+    free(ser2);
+    md_blocks_free(&rt1);
+    md_blocks_free(&blocks);
+
+    /* Interleaved & intraword combinations must round-trip cleanly without literal tags/stars. */
+    const char *cases[] = {
+        "*<u>**?foo**</u>*\n",
+        "*<u>**foo**bar**baz**</u>*\n",
+        "**<u>*foo*bar*baz*</u>**\n",
+        "***foo**bar**baz***\n",
+        "***Nor***m~~<u>ale</u>~~\n",
+        "a~~**b**~~c\n",
+        "*<u>~~**foo**~~</u>*\n",
+        "**a*b***m\n",
+        "*a**b***m\n"
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        MdBlockList b1, b2;
+        char *s1 = NULL, *s2 = NULL;
+        CHECK(md_format_parse(cases[i], strlen(cases[i]), &b1) == MD_OK);
+        CHECK(b1.count == 1);
+        for (size_t si = 0; si < b1.items[0].span_count; ++si) {
+            CHECK(strstr(b1.items[0].spans[si].text, "<u>") == NULL);
+            CHECK(strstr(b1.items[0].spans[si].text, "</u>") == NULL);
+            CHECK(strchr(b1.items[0].spans[si].text, '*') == NULL);
+            CHECK(strstr(b1.items[0].spans[si].text, "~~") == NULL);
+        }
+        CHECK(md_format_serialize(&b1, &s1, NULL) == MD_OK);
+        CHECK(md_format_parse(s1, strlen(s1), &b2) == MD_OK);
+        CHECK(md_format_serialize(&b2, &s2, NULL) == MD_OK);
+        CHECK_STR_EQ(s1, s2);
+        free(s1);
+        free(s2);
+        md_blocks_free(&b2);
+        md_blocks_free(&b1);
+    }
+}
+
 int main(void) {
     test_spec_3_1_roundtrip();
     test_yaml_scalars_tags_bom_crlf();
@@ -525,6 +591,7 @@ int main(void) {
     test_date_and_id_helpers();
     test_format_blocks_and_inline();
     test_format_nested_and_edge_cases();
+    test_format_interleaved_styles();
     test_checkbox_toggle_and_empty_inputs();
     test_set_extra_yaml();
 

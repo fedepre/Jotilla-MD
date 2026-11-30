@@ -93,12 +93,38 @@ static NSString *sha256Hex(NSData *data) {
     return [NSString stringWithUTF8String:hex];
 }
 
-static bool fileExistsInDirectory(const char *filename, void *ctx) {
-    NSURL *dir = (__bridge NSURL *)ctx;
+typedef struct {
+    __unsafe_unretained NSURL *dir;
+    __unsafe_unretained NSString *selfFilenameNFC; /* lowercased NFC, or nil */
+    BOOL hasSelfStat;
+    dev_t selfDev;
+    ino_t selfIno;
+} JNCollisionContext;
+
+static bool fileExistsInDirectoryExcludingSelf(const char *filename, void *ctx) {
+    JNCollisionContext *c = (JNCollisionContext *)ctx;
     NSString *name = [NSString stringWithUTF8String:filename];
     if (!name.length) return false;
-    NSURL *candidate = [dir URLByAppendingPathComponent:name];
-    return [NSFileManager.defaultManager fileExistsAtPath:candidate.path] ? true : false;
+    NSURL *candidate = [c->dir URLByAppendingPathComponent:name];
+    if (![NSFileManager.defaultManager fileExistsAtPath:candidate.path]) return false;
+    if (c->selfFilenameNFC.length) {
+        NSLocale *posix = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        NSString *candKey = [[name precomposedStringWithCanonicalMapping] lowercaseStringWithLocale:posix];
+        if ([candKey isEqualToString:c->selfFilenameNFC]) {
+            if (!c->hasSelfStat) return false;
+            struct stat st;
+            if (lstat(candidate.fileSystemRepresentation, &st) == 0 &&
+                st.st_dev == c->selfDev && st.st_ino == c->selfIno) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool fileExistsInDirectory(const char *filename, void *ctx) {
+    JNCollisionContext c = { (__bridge NSURL *)ctx, nil, NO, 0, 0 };
+    return fileExistsInDirectoryExcludingSelf(filename, &c);
 }
 
 BOOL JNWrite(NSData *data, NSURL *url, NSError **error) {
@@ -236,6 +262,99 @@ static void populateRecordFromDoc(JNRecord *record, const MdDoc *doc, NSString *
     }
     record.settings[@"palette"] = @(palette).stringValue;
     record.settings[@"color"] = @(color).stringValue;
+}
+
+static BOOL isJotillaIdentifier(NSString *ident) {
+    if (ident.length != 20) return NO;
+    if ([ident characterAtIndex:8] != '-' || [ident characterAtIndex:15] != '-') return NO;
+    for (NSUInteger i = 0; i < 20; ++i) {
+        if (i == 8 || i == 15) continue;
+        unichar c = [ident characterAtIndex:i];
+        if (i < 15) {
+            if (c < '0' || c > '9') return NO;
+        } else {
+            BOOL isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!isHex) return NO;
+        }
+    }
+    return YES;
+}
+
+static NSString * _Nullable datePrefixForRecord(JNRecord *record) {
+    if (isJotillaIdentifier(record.identifier)) {
+        return [record.identifier substringToIndex:8];
+    }
+    if (record.createdDay && date_valid((unsigned)record.createdDay)) {
+        return [NSString stringWithFormat:@"%08lu", (unsigned long)record.createdDay];
+    }
+    return nil;
+}
+
+static BOOL isManagedFilename(JNRecord *record, BOOL isNewFile) {
+    if (!isJotillaIdentifier(record.identifier)) return NO;
+    if (isNewFile || !record.filename.length) return YES;
+    NSLocale *posix = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    NSString *fnLower = [[record.filename precomposedStringWithCanonicalMapping] lowercaseStringWithLocale:posix];
+    NSString *idLower = [record.identifier lowercaseStringWithLocale:posix];
+    if ([fnLower isEqualToString:[idLower stringByAppendingString:@".md"]] ||
+        [fnLower hasPrefix:[idLower stringByAppendingString:@"-"]]) {
+        return YES;
+    }
+    NSString *datePrefix = datePrefixForRecord(record);
+    if (datePrefix.length &&
+        [fnLower hasPrefix:[[datePrefix stringByAppendingString:@" - "] lowercaseStringWithLocale:posix]]) {
+        return YES;
+    }
+    return NO;
+}
+
+static NSString *sanitizedTitleComponent(NSString *rawTitle) {
+    if (!rawTitle.length) return @"";
+    NSString *norm = [rawTitle precomposedStringWithCanonicalMapping];
+    NSCharacterSet *ws = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    NSMutableString *out = [NSMutableString stringWithCapacity:norm.length];
+    unichar lastChar = 0;
+    for (NSUInteger i = 0; i < norm.length; ++i) {
+        unichar c = [norm characterAtIndex:i];
+        unichar mapped = c;
+        if (c == '\r' || c == '\n' || c == '\t' || [ws characterIsMember:c]) {
+            mapped = ' ';
+        } else if (c < 0x20 || c == 0x7F ||
+                   c == '<' || c == '>' || c == ':' || c == '"' ||
+                   c == '/' || c == '\\' || c == '|' || c == '?' || c == '*') {
+            mapped = '-';
+        }
+        if ((mapped == ' ' || mapped == '-') && mapped == lastChar) continue;
+        [out appendFormat:@"%C", mapped];
+        lastChar = mapped;
+    }
+
+    NSCharacterSet *trimSet = [NSCharacterSet characterSetWithCharactersInString:@" .-\t"];
+    NSString *trimmed = [out stringByTrimmingCharactersInSet:trimSet];
+    if (trimmed.length >= 3 && [trimmed.lowercaseString hasSuffix:@".md"]) {
+        trimmed = [[trimmed substringToIndex:trimmed.length - 3] stringByTrimmingCharactersInSet:trimSet];
+    }
+    NSMutableString *clean = [trimmed mutableCopy];
+    while (clean.length > 80 || [clean lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 180) {
+        NSUInteger target = MIN(clean.length - 1, (NSUInteger)80);
+        if (target == 0) {
+            [clean setString:@""];
+            break;
+        }
+        NSRange seq = [clean rangeOfComposedCharacterSequenceAtIndex:target];
+        NSUInteger cut = (seq.location < clean.length && seq.location > 0) ? seq.location : target;
+        [clean deleteCharactersInRange:NSMakeRange(cut, clean.length - cut)];
+    }
+    return [clean stringByTrimmingCharactersInSet:trimSet];
+}
+
+static NSString *desiredManagedFilename(JNRecord *record, NSString *derivedTitle) {
+    NSString *cleanTitle = sanitizedTitleComponent(derivedTitle);
+    NSString *datePrefix = datePrefixForRecord(record);
+    if (cleanTitle.length && datePrefix.length) {
+        return [NSString stringWithFormat:@"%@ - %@.md", datePrefix, cleanTitle];
+    }
+    return [record.identifier stringByAppendingPathExtension:@"md"];
 }
 
 @implementation JNFolderInfo
@@ -463,6 +582,14 @@ static NSData * _Nullable serializeLocalConfig(const CfgLocalConfig *cfg, NSErro
         _routesHash = sha256Hex(data);
     }
     return YES;
+}
+
+static void sortRecords(NSMutableArray<JNRecord *> *items) {
+    [items sortUsingComparator:^NSComparisonResult(JNRecord *a, JNRecord *b) {
+        return a.createdDay == b.createdDay
+            ? [b.identifier compare:a.identifier]
+            : (a.createdDay > b.createdDay ? NSOrderedAscending : NSOrderedDescending);
+    }];
 }
 
 static NSUInteger resolveCreatedDay(const MdDoc *doc, NSString *candidateID, NSURL *file) {
@@ -871,11 +998,7 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
         }
     }
 
-    [items sortUsingComparator:^NSComparisonResult(JNRecord *a, JNRecord *b) {
-        return a.createdDay == b.createdDay
-            ? [b.identifier compare:a.identifier]
-            : (a.createdDay > b.createdDay ? NSOrderedAscending : NSOrderedDescending);
-    }];
+    sortRecords(items);
 
     if (![stateVersion isEqual:version(_localConfigURL)]) {
         cfg_local_free(&localCfg);
@@ -1155,6 +1278,19 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
         return YES;
     }
 
+    MdDoc titleDoc;
+    md_doc_init(&titleDoc);
+    if (record.title.length) md_doc_set_title(&titleDoc, record.title.UTF8String);
+    NSData *bodyUTF8 = [bodyMarkdown dataUsingEncoding:NSUTF8StringEncoding];
+    if (bodyUTF8.length) md_doc_set_body(&titleDoc, bodyUTF8.bytes, bodyUTF8.length);
+    char *derived = NULL;
+    NSString *derivedTitle = record.title ?: @"";
+    if (md_doc_derive_title(&titleDoc, NULL, &derived) == MD_OK && derived) {
+        derivedTitle = [NSString stringWithUTF8String:derived] ?: @"";
+        free(derived);
+    }
+    md_doc_free(&titleDoc);
+
     JNRouteOrigin destOrigin = JNRouteOriginDefault;
     NSString *destTag = nil;
     NSURL *destDirURL = [self destinationDirectoryForTags:record.tags origin:&destOrigin matchedTag:&destTag];
@@ -1166,14 +1302,73 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
     BOOL isNewFile = [expected isEqual:@"missing"];
     BOOL dirChanged = !isNewFile && !cfg_paths_equal(currentDir.path.UTF8String, destDirURL.path.UTF8String, true);
 
-    NSString *desiredName = record.filename.length ? record.filename : [record.identifier stringByAppendingPathExtension:@"md"];
-    NSString *targetFilename = desiredName;
-    if (isNewFile || dirChanged) {
+    NSString *currentFilename = record.filename.length ? record.filename : [record.identifier stringByAppendingPathExtension:@"md"];
+    NSString *desiredName = isManagedFilename(record, isNewFile)
+        ? desiredManagedFilename(record, derivedTitle)
+        : currentFilename;
+
+    NSLocale *posix = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    NSString *curNFC = currentFilename.precomposedStringWithCanonicalMapping;
+    NSString *desNFC = desiredName.precomposedStringWithCanonicalMapping;
+    BOOL sameFilenameExact = !dirChanged && [curNFC isEqualToString:desNFC];
+    BOOL sameFilenameCI = !dirChanged && [[curNFC lowercaseStringWithLocale:posix] isEqualToString:[desNFC lowercaseStringWithLocale:posix]];
+
+    NSString *targetFilename = currentFilename;
+    BOOL caseOnlyRename = NO;
+
+    if (!isNewFile && sameFilenameExact) {
+        targetFilename = currentFilename;
+    } else if (!isNewFile && sameFilenameCI) {
+        char *sanitized = NULL;
+        CfgResult sr = cfg_sanitize_filename(desiredName.UTF8String, record.identifier.UTF8String, &sanitized);
+        if (sr != CFG_OK || !sanitized) {
+            free(sanitized);
+            return fail(error, cfgErrorMessage(sr, @"Could not sanitize destination filename."));
+        }
+        NSString *candidateName = [NSString stringWithUTF8String:sanitized] ?: desiredName;
+        free(sanitized);
+        NSURL *candidateURL = [destDirURL URLByAppendingPathComponent:candidateName];
+        struct stat stCur, stCand;
+        BOOL canCaseRename = (lstat(candidateURL.fileSystemRepresentation, &stCand) != 0 && errno == ENOENT) ||
+                             (lstat(currentURL.fileSystemRepresentation, &stCur) == 0 &&
+                              lstat(candidateURL.fileSystemRepresentation, &stCand) == 0 &&
+                              stCur.st_dev == stCand.st_dev && stCur.st_ino == stCand.st_ino);
+        if (canCaseRename) {
+            targetFilename = candidateName;
+            if (![curNFC isEqualToString:candidateName.precomposedStringWithCanonicalMapping]) {
+                caseOnlyRename = YES;
+            }
+        } else {
+            JNCollisionContext ctx = { destDirURL, nil, NO, 0, 0 };
+            char *resolvedName = NULL;
+            CfgResult cr = cfg_resolve_filename_collision(desiredName.UTF8String,
+                                                          record.identifier.UTF8String,
+                                                          fileExistsInDirectoryExcludingSelf,
+                                                          &ctx,
+                                                          &resolvedName);
+            if (cr != CFG_OK || !resolvedName) {
+                free(resolvedName);
+                return fail(error, cfgErrorMessage(cr, @"Could not resolve destination filename."));
+            }
+            targetFilename = [NSString stringWithUTF8String:resolvedName] ?: desiredName;
+            free(resolvedName);
+        }
+    } else {
+        struct stat stCur;
+        BOOL hasSelfStat = (!isNewFile && !dirChanged && lstat(currentURL.fileSystemRepresentation, &stCur) == 0);
+        NSString *selfNFCKey = (!isNewFile && !dirChanged) ? [curNFC lowercaseStringWithLocale:posix] : nil;
+        JNCollisionContext ctx = {
+            destDirURL,
+            selfNFCKey,
+            hasSelfStat,
+            hasSelfStat ? stCur.st_dev : 0,
+            hasSelfStat ? stCur.st_ino : 0
+        };
         char *resolvedName = NULL;
         CfgResult cr = cfg_resolve_filename_collision(desiredName.UTF8String,
                                                       record.identifier.UTF8String,
-                                                      fileExistsInDirectory,
-                                                      (__bridge void *)destDirURL,
+                                                      fileExistsInDirectoryExcludingSelf,
+                                                      &ctx,
                                                       &resolvedName);
         if (cr != CFG_OK || !resolvedName) {
             free(resolvedName);
@@ -1181,6 +1376,18 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
         }
         targetFilename = [NSString stringWithUTF8String:resolvedName] ?: desiredName;
         free(resolvedName);
+        NSString *tgtNFC = targetFilename.precomposedStringWithCanonicalMapping;
+        sameFilenameExact = !dirChanged && [curNFC isEqualToString:tgtNFC];
+        sameFilenameCI = !dirChanged && [[curNFC lowercaseStringWithLocale:posix] isEqualToString:[tgtNFC lowercaseStringWithLocale:posix]];
+        if (!isNewFile && sameFilenameCI && !sameFilenameExact) {
+            NSURL *candURL = [destDirURL URLByAppendingPathComponent:targetFilename];
+            struct stat stCand;
+            if ((lstat(candURL.fileSystemRepresentation, &stCand) != 0 && errno == ENOENT) ||
+                (hasSelfStat && lstat(candURL.fileSystemRepresentation, &stCand) == 0 &&
+                 stCur.st_dev == stCand.st_dev && stCur.st_ino == stCand.st_ino)) {
+                caseOnlyRename = YES;
+            }
+        }
     }
 
     NSURL *targetURL = [destDirURL URLByAppendingPathComponent:targetFilename];
@@ -1191,16 +1398,27 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
 
     NSData *mdData = [self serializedMarkdownFor:record text:text error:error];
     if (!mdData) return NO;
-    if (!JNWrite(mdData, targetURL, error)) return NO;
 
-    if (dirChanged && [NSFileManager.defaultManager fileExistsAtPath:currentURL.path]) {
-        _selfDeletes[canonicalPathKey(canonicalFilePath(currentURL))] = @(CFAbsoluteTimeGetCurrent());
-        NSError *removeErr = nil;
-        if (![NSFileManager.defaultManager removeItemAtURL:currentURL error:&removeErr]) {
-            [_selfDeletes removeObjectForKey:canonicalPathKey(canonicalFilePath(currentURL))];
-            [NSFileManager.defaultManager removeItemAtURL:targetURL error:NULL];
-            if (error) *error = removeErr;
+    if (caseOnlyRename) {
+        if (!JNWrite(mdData, currentURL, error)) return NO;
+        if (rename(currentURL.fileSystemRepresentation, targetURL.fileSystemRepresentation) != 0) {
+            if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:@{NSFilePathErrorKey:targetURL.path}];
             return NO;
+        }
+    } else {
+        if (!JNWrite(mdData, targetURL, error)) return NO;
+        BOOL needsOldDelete = !isNewFile && (dirChanged || !sameFilenameExact) &&
+                              ![canonicalPathKey(canonicalFilePath(currentURL)) isEqualToString:canonicalPathKey(canonicalFilePath(targetURL))];
+        if (needsOldDelete && [NSFileManager.defaultManager fileExistsAtPath:currentURL.path]) {
+            NSString *oldKey = canonicalPathKey(canonicalFilePath(currentURL));
+            _selfDeletes[oldKey] = @(CFAbsoluteTimeGetCurrent());
+            NSError *removeErr = nil;
+            if (![NSFileManager.defaultManager removeItemAtURL:currentURL error:&removeErr]) {
+                [_selfDeletes removeObjectForKey:oldKey];
+                [NSFileManager.defaultManager removeItemAtURL:targetURL error:NULL];
+                if (error) *error = removeErr;
+                return NO;
+            }
         }
     }
 
@@ -1216,27 +1434,18 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
     record.persisted = YES;
     record.hasFrontmatter = YES;
     ++record.revision;
-
-    MdDoc titleDoc;
-    md_doc_init(&titleDoc);
-    if (record.title.length) md_doc_set_title(&titleDoc, record.title.UTF8String);
-    NSData *bodyUTF8 = [bodyMarkdown dataUsingEncoding:NSUTF8StringEncoding];
-    if (bodyUTF8.length) md_doc_set_body(&titleDoc, bodyUTF8.bytes, bodyUTF8.length);
-    char *derived = NULL;
-    if (md_doc_derive_title(&titleDoc, NULL, &derived) == MD_OK && derived) {
-        record.displayTitle = [NSString stringWithUTF8String:derived] ?: @"";
-        free(derived);
-    } else {
-        record.displayTitle = record.title;
-    }
-    md_doc_free(&titleDoc);
+    record.displayTitle = derivedTitle;
 
     NSUInteger existingIdx = [_items indexOfObjectPassingTest:^BOOL(JNRecord *item, NSUInteger idx, BOOL *stop) {
         (void)idx; (void)stop;
         return [item.identifier isEqual:record.identifier];
     }];
-    if (existingIdx == NSNotFound) [_items addObject:record];
-    else if (_items[existingIdx] != record) _items[existingIdx] = record;
+    if (existingIdx == NSNotFound) {
+        [_items addObject:record];
+        sortRecords(_items);
+    } else if (_items[existingIdx] != record) {
+        _items[existingIdx] = record;
+    }
 
     NSMutableDictionary<NSString *, NSString *> *uiState = uiStateFromSettings(record.settings);
     if (uiState.count) {
@@ -1703,11 +1912,7 @@ routes_done:;
     }
 
     if (added.count > 0) {
-        [_items sortUsingComparator:^NSComparisonResult(JNRecord *a, JNRecord *b) {
-            return a.createdDay == b.createdDay
-                ? [b.identifier compare:a.identifier]
-                : (a.createdDay > b.createdDay ? NSOrderedAscending : NSOrderedDescending);
-        }];
+        sortRecords(_items);
     }
 
     changeSet.addedRecords = [added copy];
@@ -1858,13 +2063,103 @@ routes_done:;
     return JNRouteOriginLocal;
 }
 
+- (BOOL)relocateRecordsMatchingTag:(NSString *)normTag
+                        movedCount:(nullable NSUInteger *)outMovedCount
+                             error:(NSError **)error {
+    NSUInteger moved = 0;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (JNRecord *rec in _items) {
+        if (!rec.persisted || !rec.tags.length) continue;
+
+        JNRouteOrigin destOrigin = JNRouteOriginDefault;
+        NSString *destTag = nil;
+        NSURL *destDirURL = [self destinationDirectoryForTags:rec.tags origin:&destOrigin matchedTag:&destTag];
+        if (!destTag.length || ![destTag isEqualToString:normTag]) continue;
+
+        NSURL *currentDir = canonicalFolderURL(rec.folderURL ?: _directory);
+        if (cfg_paths_equal(currentDir.path.UTF8String, destDirURL.path.UTF8String, true)) continue;
+
+        NSURL *currentURL = [self URLForRecord:rec];
+        if (![fm fileExistsAtPath:currentURL.path]) continue;
+
+        if (![fm createDirectoryAtURL:destDirURL withIntermediateDirectories:YES attributes:nil error:error]) {
+            return NO;
+        }
+
+        NSData *data = [NSData dataWithContentsOfURL:currentURL options:0 error:error];
+        if (!data) return NO;
+
+        NSString *desiredName = rec.filename.length ? rec.filename : [rec.identifier stringByAppendingPathExtension:@"md"];
+        char *resolvedName = NULL;
+        CfgResult cr = cfg_resolve_filename_collision(desiredName.UTF8String,
+                                                      rec.identifier.UTF8String,
+                                                      fileExistsInDirectory,
+                                                      (__bridge void *)destDirURL,
+                                                      &resolvedName);
+        if (cr != CFG_OK || !resolvedName) {
+            free(resolvedName);
+            return fail(error, cfgErrorMessage(cr, @"Could not resolve destination filename."));
+        }
+        NSString *targetFilename = [NSString stringWithUTF8String:resolvedName] ?: desiredName;
+        free(resolvedName);
+
+        NSURL *targetURL = [destDirURL URLByAppendingPathComponent:targetFilename];
+        if (!JNWrite(data, targetURL, error)) return NO;
+
+        NSString *oldKey = canonicalPathKey(canonicalFilePath(currentURL));
+        _selfDeletes[oldKey] = @(CFAbsoluteTimeGetCurrent());
+        NSError *removeErr = nil;
+        if (![fm removeItemAtURL:currentURL error:&removeErr]) {
+            [_selfDeletes removeObjectForKey:oldKey];
+            [fm removeItemAtURL:targetURL error:NULL];
+            if (error) *error = removeErr;
+            return NO;
+        }
+
+        rec.folderURL = destDirURL;
+        rec.filename = targetFilename;
+        rec.routeOrigin = destOrigin;
+        rec.routeTag = destTag;
+        rec.folderKey = canonicalFolderKey(destDirURL);
+
+        _versions[rec.identifier] = version(targetURL);
+        _hashes[rec.identifier] = sha256Hex(data);
+        [_selfDeletes removeObjectForKey:canonicalPathKey(canonicalFilePath(targetURL))];
+        ++rec.revision;
+        ++moved;
+    }
+    if (outMovedCount) *outMovedCount = moved;
+    return YES;
+}
+
 - (BOOL)assignTag:(NSString *)tag
       toFolderURL:(NSURL *)folderURL
         outOrigin:(JNRouteOrigin *)outOrigin
             error:(NSError **)error {
+    return [self assignTag:tag toFolderURL:folderURL outOrigin:outOrigin movedCount:NULL error:error];
+}
+
+- (BOOL)assignTag:(NSString *)tag
+      toFolderURL:(NSURL *)folderURL
+        outOrigin:(JNRouteOrigin *)outOrigin
+       movedCount:(NSUInteger *)outMovedCount
+            error:(NSError **)error {
+    if (outMovedCount) *outMovedCount = 0;
     if (![version(_localConfigURL) isEqual:_stateVersion]) {
         return fail(error, @"Archive metadata changed outside Jotilla. Reload before changing routes.");
     }
+    char *norm = NULL;
+    CfgResult normRes = cfg_normalize_tag(tag.UTF8String, &norm);
+    if (normRes != CFG_OK || !norm) {
+        free(norm);
+        return fail(error, cfgErrorMessage(normRes, @"Invalid tag name."));
+    }
+    NSString *normTag = [NSString stringWithUTF8String:norm];
+    free(norm);
+    if (!normTag.length) {
+        return fail(error, @"Invalid tag name.");
+    }
+
     NSURL *canonFolder = canonicalFolderURL(folderURL);
     if (![NSFileManager.defaultManager createDirectoryAtURL:canonFolder withIntermediateDirectories:YES attributes:nil error:error]) {
         return NO;
@@ -1881,7 +2176,7 @@ routes_done:;
     }
 
     CfgRouteOrigin cOrigin = CFG_ORIGIN_LOCAL;
-    CfgResult r = cfg_assign_tag_folder(&nextLocal, &nextShared, tag.UTF8String, canonFolder.path.UTF8String, true, &cOrigin, NULL);
+    CfgResult r = cfg_assign_tag_folder(&nextLocal, &nextShared, normTag.UTF8String, canonFolder.path.UTF8String, true, &cOrigin, NULL);
     if (r != CFG_OK) {
         cfg_local_free(&nextLocal);
         cfg_shared_free(&nextShared);
@@ -1908,7 +2203,8 @@ routes_done:;
     if (!JNWrite(localData, _localConfigURL, error)) return NO;
 
     if (outOrigin) *outOrigin = (JNRouteOrigin)cOrigin;
-    return [self reload:error];
+    if (![self reload:error]) return NO;
+    return [self relocateRecordsMatchingTag:normTag movedCount:outMovedCount error:error];
 }
 
 - (BOOL)removeRouteForTag:(NSString *)tag origin:(JNRouteOrigin)origin error:(NSError **)error {

@@ -94,6 +94,11 @@ typedef NS_ENUM(NSInteger, JNRouteOrigin) {
       toFolderURL:(NSURL *)folderURL
         outOrigin:(nullable JNRouteOrigin *)outOrigin
             error:(NSError * _Nullable * _Nullable)error;
+- (BOOL)assignTag:(NSString *)tag
+      toFolderURL:(NSURL *)folderURL
+        outOrigin:(nullable JNRouteOrigin *)outOrigin
+       movedCount:(nullable NSUInteger *)outMovedCount
+            error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)removeRouteForTag:(NSString *)tag origin:(JNRouteOrigin)origin error:(NSError * _Nullable * _Nullable)error;
 - (NSURL *)destinationDirectoryForTags:(NSString *)tags
                                 origin:(nullable JNRouteOrigin *)outOrigin
