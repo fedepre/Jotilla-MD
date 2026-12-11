@@ -1,11 +1,24 @@
 #ifndef JOTILLA_SEARCH_H
 #define JOTILLA_SEARCH_H
 #include <windows.h>
+#include "tags.h"
 
 #define SEARCH_CAP 512
 #define SEARCH_TERMS 16
-typedef struct SearchItem { wchar_t id[80]; int index; } SearchItem;
-typedef struct SearchHit { int index; DWORD offset, bytes; } SearchHit;
+
+typedef struct SearchItem {
+    int index;
+    wchar_t path[1024];
+    wchar_t tags[TAGS_CAP];
+} SearchItem;
+
+typedef struct SearchHit {
+    int index;
+    wchar_t *excerpt;
+    int highlight;
+    int highlight_length;
+} SearchHit;
+
 typedef struct SearchResult {
     SearchHit *hits;
     int count, capacity, unreadable;
@@ -13,17 +26,15 @@ typedef struct SearchResult {
     ULONGLONG bytes_read;
     const wchar_t *error;
 } SearchResult;
+
 typedef struct SearchWorker SearchWorker;
 
-/* A single sleeping worker owns each immutable job and its reusable buffers. */
 SearchWorker *search_create(HWND window, UINT message);
-BOOL search_submit(SearchWorker *worker, const wchar_t *directory, const wchar_t *settings,
-                   const wchar_t *query, const SearchItem *items, int count);
-BOOL search_submit_filtered(SearchWorker *worker, const wchar_t *directory, const wchar_t *settings,
-                            const wchar_t *query, const wchar_t *tag, const SearchItem *items, int count);
+BOOL search_submit_filtered(SearchWorker *worker, const wchar_t *query, const wchar_t *tag,
+                            const SearchItem *items, int count);
 void search_cancel(SearchWorker *worker);
-void search_reload(SearchWorker *worker);
 SearchResult *search_take(SearchWorker *worker);
 void search_result_free(SearchResult *result);
 void search_destroy(SearchWorker *worker);
-#endif
+
+#endif /* JOTILLA_SEARCH_H */

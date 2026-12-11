@@ -134,10 +134,14 @@ void md_blocks_free(MdBlockList *list) {
     }
     for (size_t i = 0; i < list->count; ++i) {
         MdBlock *blk = &list->items[i];
-        for (size_t j = 0; j < blk->span_count; ++j) {
-            free(blk->spans[j].text);
+        if (blk->spans) {
+            for (size_t j = 0; j < blk->span_count; ++j) {
+                free(blk->spans[j].text);
+                blk->spans[j].text = NULL;
+            }
+            free(blk->spans);
+            blk->spans = NULL;
         }
-        free(blk->spans);
     }
     free(list->items);
     list->items = NULL;

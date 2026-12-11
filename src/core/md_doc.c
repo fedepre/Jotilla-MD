@@ -182,7 +182,9 @@ void md_doc_free(MdDoc *doc) {
     free(doc->tags);
     for (size_t i = 0; i < doc->extra_count; ++i) {
         free(doc->extras[i].key);
+        doc->extras[i].key = NULL;
         free(doc->extras[i].raw_block);
+        doc->extras[i].raw_block = NULL;
     }
     free(doc->extras);
     free(doc->body);
@@ -537,6 +539,7 @@ static size_t strip_unquoted_comment(const char *s, size_t len, bool allow_leadi
 }
 
 static MdResult parse_yaml_scalar_ex(const char *s, size_t len, bool allow_leading_hash, char **out_val) {
+    *out_val = NULL;
     while (len > 0 && is_hws((unsigned char)*s)) {
         ++s;
         --len;
@@ -679,17 +682,20 @@ static MdResult parse_tags_flow_list(MdDoc *doc, const char *s, size_t len) {
         if (at_sep) {
             char *item = NULL;
             MdResult res = parse_yaml_scalar_ex(s + item_start, p - item_start, true, &item);
-            if (res != MD_OK) {
-                return res;
+            if (res != MD_OK || !item) {
+                free(item);
+                return res != MD_OK ? res : MD_ERR_NOMEM;
             }
             if (item[0] != '\0') {
                 res = md_doc_add_tag(doc, item);
                 free(item);
+                item = NULL;
                 if (res != MD_OK && res != MD_ERR_INVALID) {
                     return res;
                 }
             } else {
                 free(item);
+                item = NULL;
             }
             item_start = p + 1;
         }
@@ -865,17 +871,20 @@ static MdResult parse_yaml_block(MdDoc *doc, const char *yaml, size_t len) {
                         if (is_block_seq_item_line(yaml + lp, llen, &item_s)) {
                             char *item = NULL;
                             MdResult res = parse_yaml_scalar_ex(yaml + lp + item_s, llen - item_s, true, &item);
-                            if (res != MD_OK) {
-                                return res;
+                            if (res != MD_OK || !item) {
+                                free(item);
+                                return res != MD_OK ? res : MD_ERR_NOMEM;
                             }
                             if (item[0] != '\0') {
                                 res = md_doc_add_tag(doc, item);
                                 free(item);
+                                item = NULL;
                                 if (res != MD_OK && res != MD_ERR_INVALID) {
                                     return res;
                                 }
                             } else {
                                 free(item);
+                                item = NULL;
                             }
                         }
                         lp = lnl ? lend + 1 : block_end;

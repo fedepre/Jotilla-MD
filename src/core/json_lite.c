@@ -202,7 +202,9 @@ void json_free(JsonValue *val) {
     case JSON_OBJECT:
         for (size_t i = 0; i < val->u.object.count; ++i) {
             free(val->u.object.members[i].key);
+            val->u.object.members[i].key = NULL;
             json_free(val->u.object.members[i].value);
+            val->u.object.members[i].value = NULL;
         }
         free(val->u.object.members);
         break;

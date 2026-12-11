@@ -629,7 +629,9 @@ static const char *get_kv(const CfgKV *items, size_t count, const char *key) {
 static void free_kv_list(CfgKV *items, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         free(items[i].key);
+        items[i].key = NULL;
         free(items[i].value);
+        items[i].value = NULL;
     }
     free(items);
 }
@@ -712,7 +714,9 @@ static const char *find_route_entry(const CfgRouteEntry *entries, size_t count, 
 static void free_route_entries(CfgRouteEntry *entries, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         free(entries[i].tag);
+        entries[i].tag = NULL;
         free(entries[i].path);
+        entries[i].path = NULL;
     }
     free(entries);
 }
@@ -736,7 +740,9 @@ void cfg_local_free(CfgLocalConfig *cfg) {
     free_route_entries(cfg->local_routes, cfg->local_route_count);
     for (size_t i = 0; i < cfg->window_state_count; ++i) {
         free(cfg->window_states[i].note_id);
+        cfg->window_states[i].note_id = NULL;
         free_kv_list(cfg->window_states[i].extras, cfg->window_states[i].extra_count);
+        cfg->window_states[i].extras = NULL;
     }
     free(cfg->window_states);
     free_kv_list(cfg->app_state, cfg->app_state_count);
@@ -1588,8 +1594,11 @@ void cfg_folder_list_free(CfgFolderList *list) {
     }
     for (size_t i = 0; i < list->count; ++i) {
         free(list->items[i].tag);
+        list->items[i].tag = NULL;
         free(list->items[i].resolved_dir);
+        list->items[i].resolved_dir = NULL;
         free(list->items[i].relative_dir);
+        list->items[i].relative_dir = NULL;
     }
     free(list->items);
     memset(list, 0, sizeof(*list));
