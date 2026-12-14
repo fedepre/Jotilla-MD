@@ -32,6 +32,7 @@ $(APP)/Contents/MacOS/Jotilla: $(OBJECTS) $(OUT)/src/macos/main.o src/macos/Info
 	cp src/macos/Info.plist $(APP)/Contents/Info.plist
 	sh tools/macos/icon.sh assets/jotilla.png $(OUT)
 	cp $(OUT)/Jotilla.icns $(APP)/Contents/Resources/Jotilla.icns
+	@xattr -cr $(APP) 2>/dev/null || true
 	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime $(APP)
 	@touch $@
 

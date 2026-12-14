@@ -1367,7 +1367,7 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
     BOOL caseOnlyRename = NO;
 
     if (!isNewFile && sameFilenameExact) {
-        targetFilename = currentFilename;
+        /* keep currentFilename */
     } else if (!isNewFile && sameFilenameCI) {
         char *sanitized = NULL;
         CfgResult sr = cfg_sanitize_filename(desiredName.UTF8String, record.identifier.UTF8String, &sanitized);
