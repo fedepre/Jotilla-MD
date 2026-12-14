@@ -72,6 +72,9 @@ typedef struct CfgSharedRoutes {
     CfgRouteEntry *routes;
     size_t route_count;
     size_t route_cap;
+    char **tags;
+    size_t tag_count;
+    size_t tag_cap;
 } CfgSharedRoutes;
 
 typedef struct CfgResolvedRoute {
@@ -175,6 +178,7 @@ const char *cfg_local_get_app_state(const CfgLocalConfig *cfg, const char *key);
 
 void cfg_shared_init(CfgSharedRoutes *cfg);
 void cfg_shared_free(CfgSharedRoutes *cfg);
+CfgResult cfg_shared_copy(const CfgSharedRoutes *src, CfgSharedRoutes *dst);
 CfgResult cfg_shared_parse(const char *json, size_t len, CfgSharedRoutes *out_cfg);
 CfgResult cfg_shared_serialize(const CfgSharedRoutes *cfg, char **out_buf, size_t *out_len);
 
@@ -182,6 +186,9 @@ CfgResult cfg_shared_set_default(CfgSharedRoutes *cfg, const char *rel_path);
 CfgResult cfg_shared_set_route(CfgSharedRoutes *cfg, const char *tag, const char *rel_path);
 bool cfg_shared_remove_route(CfgSharedRoutes *cfg, const char *tag);
 const char *cfg_shared_get_route(const CfgSharedRoutes *cfg, const char *tag);
+CfgResult cfg_shared_add_tag(CfgSharedRoutes *cfg, const char *raw_tag, bool *out_added);
+bool cfg_shared_remove_tag(CfgSharedRoutes *cfg, const char *raw_tag);
+bool cfg_shared_has_tag(const CfgSharedRoutes *cfg, const char *raw_tag);
 
 /* --------------------------------------------------------------------------
  * Onboarding Classification, Tag Routing & Unified Folder Collection

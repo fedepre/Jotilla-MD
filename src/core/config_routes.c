@@ -1233,7 +1233,44 @@ void cfg_shared_free(CfgSharedRoutes *cfg) {
     }
     free(cfg->default_dir);
     free_route_entries(cfg->routes, cfg->route_count);
+    for (size_t i = 0; i < cfg->tag_count; ++i) {
+        free(cfg->tags[i]);
+        cfg->tags[i] = NULL;
+    }
+    free(cfg->tags);
     memset(cfg, 0, sizeof(*cfg));
+}
+
+CfgResult cfg_shared_copy(const CfgSharedRoutes *src, CfgSharedRoutes *dst) {
+    if (!dst) {
+        return CFG_ERR_INVALID;
+    }
+    cfg_shared_init(dst);
+    if (!src) {
+        return CFG_OK;
+    }
+    if (src->default_dir && src->default_dir[0]) {
+        CfgResult r = cfg_shared_set_default(dst, src->default_dir);
+        if (r != CFG_OK) {
+            cfg_shared_free(dst);
+            return r;
+        }
+    }
+    for (size_t i = 0; i < src->route_count; ++i) {
+        CfgResult r = cfg_shared_set_route(dst, src->routes[i].tag, src->routes[i].path);
+        if (r != CFG_OK) {
+            cfg_shared_free(dst);
+            return r;
+        }
+    }
+    for (size_t i = 0; i < src->tag_count; ++i) {
+        CfgResult r = cfg_shared_add_tag(dst, src->tags[i], NULL);
+        if (r != CFG_OK) {
+            cfg_shared_free(dst);
+            return r;
+        }
+    }
+    return CFG_OK;
 }
 
 CfgResult cfg_shared_set_default(CfgSharedRoutes *cfg, const char *rel_path) {
@@ -1290,6 +1327,94 @@ const char *cfg_shared_get_route(const CfgSharedRoutes *cfg, const char *tag) {
     return find_route_entry(cfg->routes, cfg->route_count, tag);
 }
 
+static int tag_ptr_compare(const void *a, const void *b) {
+    const char *const *sa = (const char *const *)a;
+    const char *const *sb = (const char *const *)b;
+    return strcmp(*sa, *sb);
+}
+
+CfgResult cfg_shared_add_tag(CfgSharedRoutes *cfg, const char *raw_tag, bool *out_added) {
+    if (out_added) {
+        *out_added = false;
+    }
+    if (!cfg || !raw_tag) {
+        return CFG_ERR_INVALID;
+    }
+    char *norm = NULL;
+    CfgResult r = cfg_normalize_tag(raw_tag, &norm);
+    if (r != CFG_OK) {
+        return r;
+    }
+    for (size_t i = 0; i < cfg->tag_count; ++i) {
+        if (strcmp(cfg->tags[i], norm) == 0) {
+            free(norm);
+            return CFG_OK;
+        }
+    }
+    if (cfg->tag_count == cfg->tag_cap) {
+        size_t new_cap = cfg->tag_cap ? cfg->tag_cap * 2 : 8;
+        char **grown = (char **)realloc(cfg->tags, new_cap * sizeof(char *));
+        if (!grown) {
+            free(norm);
+            return CFG_ERR_NOMEM;
+        }
+        cfg->tags = grown;
+        cfg->tag_cap = new_cap;
+    }
+    cfg->tags[cfg->tag_count++] = norm;
+    if (cfg->tag_count > 1) {
+        qsort(cfg->tags, cfg->tag_count, sizeof(char *), tag_ptr_compare);
+    }
+    if (out_added) {
+        *out_added = true;
+    }
+    return CFG_OK;
+}
+
+bool cfg_shared_remove_tag(CfgSharedRoutes *cfg, const char *raw_tag) {
+    if (!cfg || !raw_tag) {
+        return false;
+    }
+    char *norm = NULL;
+    if (cfg_normalize_tag(raw_tag, &norm) != CFG_OK) {
+        return false;
+    }
+    for (size_t i = 0; i < cfg->tag_count; ++i) {
+        if (strcmp(cfg->tags[i], norm) == 0) {
+            char *victim = cfg->tags[i];
+            if (i + 1 < cfg->tag_count) {
+                memmove(&cfg->tags[i], &cfg->tags[i + 1], (cfg->tag_count - i - 1) * sizeof(char *));
+            }
+            cfg->tag_count--;
+            cfg->tags[cfg->tag_count] = NULL;
+            free(victim);
+            free(norm);
+            return true;
+        }
+    }
+    free(norm);
+    return false;
+}
+
+bool cfg_shared_has_tag(const CfgSharedRoutes *cfg, const char *raw_tag) {
+    if (!cfg || !raw_tag) {
+        return false;
+    }
+    char *norm = NULL;
+    if (cfg_normalize_tag(raw_tag, &norm) != CFG_OK) {
+        return false;
+    }
+    bool found = false;
+    for (size_t i = 0; i < cfg->tag_count; ++i) {
+        if (strcmp(cfg->tags[i], norm) == 0) {
+            found = true;
+            break;
+        }
+    }
+    free(norm);
+    return found;
+}
+
 CfgResult cfg_shared_parse(const char *json, size_t len, CfgSharedRoutes *out_cfg) {
     if (!json || !out_cfg) {
         return CFG_ERR_INVALID;
@@ -1340,6 +1465,25 @@ CfgResult cfg_shared_parse(const char *json, size_t len, CfgSharedRoutes *out_cf
         }
     }
 
+    const JsonValue *tags_val = json_object_get(root, "tags");
+    if (tags_val && tags_val->type != JSON_NULL) {
+        if (tags_val->type != JSON_ARRAY) {
+            res = CFG_ERR_SYNTAX;
+            goto cleanup;
+        }
+        for (size_t i = 0; i < tags_val->u.array.count; ++i) {
+            const JsonValue *el = tags_val->u.array.items[i];
+            if (!el || el->type != JSON_STRING) {
+                res = CFG_ERR_SYNTAX;
+                goto cleanup;
+            }
+            res = cfg_shared_add_tag(out_cfg, el->u.string.data, NULL);
+            if (res != CFG_OK) {
+                goto cleanup;
+            }
+        }
+    }
+
 cleanup:
     json_free(root);
     if (res != CFG_OK) {
@@ -1373,6 +1517,25 @@ CfgResult cfg_shared_serialize(const CfgSharedRoutes *cfg, char **out_buf, size_
     for (size_t i = 0; i < cfg->route_count; ++i) {
         res = obj_set_new(routes_obj, cfg->routes[i].tag, json_new_string(cfg->routes[i].path));
         if (res != CFG_OK) goto fail;
+    }
+
+    if (cfg->tag_count > 0) {
+        JsonValue *tags_arr = json_new_array();
+        res = obj_set_new(root, "tags", tags_arr);
+        if (res != CFG_OK) goto fail;
+        for (size_t i = 0; i < cfg->tag_count; ++i) {
+            JsonValue *sval = json_new_string(cfg->tags[i]);
+            if (!sval) {
+                res = CFG_ERR_NOMEM;
+                goto fail;
+            }
+            JsonResult ajr = json_array_push(tags_arr, sval);
+            if (ajr != JSON_OK) {
+                json_free(sval);
+                res = json_map_result(ajr);
+                goto fail;
+            }
+        }
     }
 
     JsonResult jr = json_serialize(root, true, out_buf, out_len);
@@ -1460,6 +1623,9 @@ CfgResult cfg_assign_tag_folder(CfgLocalConfig *local,
 
     if (origin == CFG_ORIGIN_SHARED) {
         r = cfg_shared_set_route(shared, norm_tag, stored);
+        if (r == CFG_OK) {
+            r = cfg_shared_add_tag(shared, norm_tag, NULL);
+        }
         if (r == CFG_OK) {
             cfg_local_remove_route(local, norm_tag);
         }

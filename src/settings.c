@@ -51,8 +51,8 @@ static HWND settings_window;
 
 static int sscale(const SettingsWnd *s, int v) { return MulDiv(v, s->dpi, 96); }
 
-static HRESULT pick_folder(HWND owner, const wchar_t *initial, const wchar_t *title,
-                           const wchar_t *ok_label, wchar_t out_path[STORE_PATH_CAP]) {
+HRESULT settings_pick_folder(HWND owner, const wchar_t *initial, const wchar_t *title,
+                             const wchar_t *ok_label, wchar_t out_path[STORE_PATH_CAP]) {
     IFileDialog *dialog = NULL;
     IShellItem *folder = NULL, *sel = NULL;
     PWSTR name = NULL;
@@ -211,9 +211,9 @@ static void settings_fonts(SettingsWnd *s) {
 
 static void on_choose_sync_root(SettingsWnd *s) {
     wchar_t picked[STORE_PATH_CAP];
-    HRESULT hr = pick_folder(s->window, s->store->has_sync_root ? s->store->sync_root : s->store->active_dir,
-                             L"Select your Cloud Sync root folder (Google Drive, OneDrive, Dropbox)",
-                             L"Use Sync Folder", picked);
+    HRESULT hr = settings_pick_folder(s->window, s->store->has_sync_root ? s->store->sync_root : s->store->active_dir,
+                                      L"Select your Cloud Sync root folder (Google Drive, OneDrive, Dropbox)",
+                                      L"Use Sync Folder", picked);
     BOOL detected = FALSE;
     if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return;
     if (FAILED(hr)) {
@@ -251,8 +251,8 @@ static void on_assign_route(SettingsWnd *s) {
         return;
     }
     swprintf_s(title, ARRAYSIZE(title), L"Choose the folder for #%s", norm_tag);
-    hr = pick_folder(s->window, s->store->has_sync_root ? s->store->sync_root : s->store->active_dir,
-                     title, L"Assign Folder", picked);
+    hr = settings_pick_folder(s->window, s->store->has_sync_root ? s->store->sync_root : s->store->active_dir,
+                              title, L"Assign Folder", picked);
     if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return;
     if (FAILED(hr)) {
         MessageBoxW(s->window, L"The folder chooser could not be opened.", L"Jotilla", MB_OK | MB_ICONERROR);

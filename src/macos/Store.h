@@ -62,6 +62,7 @@ typedef NS_ENUM(NSInteger, JNRouteOrigin) {
 @property(nonatomic, copy, readonly) NSString *defaultRelativeDir;
 @property(nonatomic, strong, readonly) NSArray<JNFolderInfo *> *folders;
 @property(nonatomic, strong, readonly) NSArray<JNFolderInfo *> *configuredRoutes;
+@property(nonatomic, copy, readonly) NSArray<NSString *> *sharedTags;
 @property(nonatomic, strong, readonly) NSArray<JNRecord *> *records;
 @property(nonatomic, strong, readonly) NSMutableDictionary<NSString *, NSString *> *preferences;
 

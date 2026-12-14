@@ -60,6 +60,53 @@ static NSURL *canonicalFolderURL(NSURL *url) {
     return [NSURL fileURLWithPath:resolved.path isDirectory:YES];
 }
 
+static BOOL isRegularFileAtURL(NSURL *url) {
+    BOOL isDir = NO;
+    return [NSFileManager.defaultManager fileExistsAtPath:url.path isDirectory:&isDir] && !isDir;
+}
+
+static BOOL isDirectoryAtURL(NSURL *url) {
+    BOOL isDir = NO;
+    return [NSFileManager.defaultManager fileExistsAtPath:url.path isDirectory:&isDir] && isDir;
+}
+
+static NSURL *resolveEffectiveSyncRootURL(NSURL *pickedURL) {
+    NSURL *canon = canonicalFolderURL(pickedURL);
+    NSURL *directRoutes = [[canon URLByAppendingPathComponent:@"Jotilla" isDirectory:YES]
+                           URLByAppendingPathComponent:@"routes.json" isDirectory:NO];
+    if (isRegularFileAtURL(directRoutes)) return canon;
+
+    if ([canon.lastPathComponent caseInsensitiveCompare:@"Jotilla"] == NSOrderedSame &&
+        isRegularFileAtURL([canon URLByAppendingPathComponent:@"routes.json" isDirectory:NO])) {
+        NSURL *parent = canonicalFolderURL(canon.URLByDeletingLastPathComponent);
+        if (parent.path.length && ![parent.path isEqualToString:canon.path] && isDirectoryAtURL(parent)) {
+            return parent;
+        }
+    }
+
+    NSURL *parent = canonicalFolderURL(canon.URLByDeletingLastPathComponent);
+    if (parent.path.length && ![parent.path isEqualToString:canon.path] &&
+        [parent.lastPathComponent caseInsensitiveCompare:@"Jotilla"] == NSOrderedSame &&
+        isRegularFileAtURL([parent URLByAppendingPathComponent:@"routes.json" isDirectory:NO])) {
+        NSURL *grandparent = canonicalFolderURL(parent.URLByDeletingLastPathComponent);
+        if (grandparent.path.length && ![grandparent.path isEqualToString:parent.path] && isDirectoryAtURL(grandparent)) {
+            return grandparent;
+        }
+    }
+    return canon;
+}
+
+static NSArray<NSString *> *sharedTagsArrayFromCfg(const CfgSharedRoutes *shared) {
+    if (!shared || !shared->tag_count) return @[];
+    NSMutableArray<NSString *> *arr = [NSMutableArray arrayWithCapacity:shared->tag_count];
+    for (size_t i = 0; i < shared->tag_count; ++i) {
+        if (!shared->tags[i]) continue;
+        NSString *s = [NSString stringWithUTF8String:shared->tags[i]];
+        if (s.length) [arr addObject:s];
+    }
+    return [arr copy];
+}
+
 static NSString *canonicalPathKey(NSString *path) {
     char *norm = NULL;
     if (cfg_path_normalize(path.UTF8String, CFG_SEP_POSIX, &norm) == CFG_OK && norm) {
@@ -407,6 +454,7 @@ static NSString *desiredManagedFilename(JNRecord *record, NSString *derivedTitle
     NSString *_defaultRelativeDir;
     NSArray<JNFolderInfo *> *_folders;
     NSArray<JNFolderInfo *> *_configuredRoutes;
+    NSArray<NSString *> *_sharedTags;
     CfgLocalConfig _localConfig;
     CfgSharedRoutes _sharedRoutes;
     NSMutableArray<JNRecord *> *_items;
@@ -426,7 +474,7 @@ static NSString *desiredManagedFilename(JNRecord *record, NSString *derivedTitle
 
 @synthesize directory = _directory, localConfigURL = _localConfigURL, syncRootURL = _syncRootURL,
             routesFileURL = _routesFileURL, defaultRelativeDir = _defaultRelativeDir,
-            folders = _folders, configuredRoutes = _configuredRoutes;
+            folders = _folders, configuredRoutes = _configuredRoutes, sharedTags = _sharedTags;
 
 - (nullable instancetype)initWithDirectory:(NSURL *)directory error:(NSError **)error {
     NSURL *canon = canonicalFolderURL(directory);
@@ -444,6 +492,7 @@ static NSString *desiredManagedFilename(JNRecord *record, NSString *derivedTitle
     _defaultRelativeDir = kDefaultRelativeInbox;
     _folders = @[];
     _configuredRoutes = @[];
+    _sharedTags = @[];
     _hashes = [NSMutableDictionary dictionary];
     _selfDeletes = [NSMutableDictionary dictionary];
     _pendingRelocations = [NSMutableDictionary dictionary];
@@ -1020,6 +1069,7 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
                               : kDefaultRelativeInbox;
     _folders = [folders copy];
     _configuredRoutes = [configuredRoutes copy];
+    _sharedTags = sharedTagsArrayFromCfg(&sharedCfg);
 
     _stateApp = stateApp;
     _stateNotes = stateNotes;
@@ -1454,6 +1504,7 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
         [_stateNotes removeObjectForKey:record.identifier];
     }
 
+    if (record.tags.length) [self mergeSharedTags:[record.tags componentsSeparatedByString:@";"]];
     NSDictionary *savedNote = _savedState[@"notes"][record.identifier] ?: @{};
     NSDictionary *savedApp = _savedState[@"app"] ?: @{};
     if ([uiState isEqual:savedNote] && [_stateApp isEqual:savedApp]) {
@@ -1561,6 +1612,7 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
                                             : kDefaultRelativeInbox;
                                         _folders = nextFolders;
                                         _configuredRoutes = nextConfigured;
+                                        _sharedTags = sharedTagsArrayFromCfg(&nextShared);
                                         _routesVersion = curRoutesVer;
                                         _routesHash = curRoutesHash;
                                         changeSet.routesChanged = YES;
@@ -1957,6 +2009,27 @@ routes_done:;
     return YES;
 }
 
+- (void)mergeSharedTags:(NSArray<NSString *> *)tags {
+    if (!_syncRootURL || !_routesFileURL || !tags.count) return;
+    CfgSharedRoutes nextShared;
+    if (cfg_shared_copy(&_sharedRoutes, &nextShared) != CFG_OK) return;
+    BOOL anyAdded = NO;
+    for (NSString *tag in tags) {
+        if (!tag.length) continue;
+        bool added = false;
+        if (cfg_shared_add_tag(&nextShared, tag.UTF8String, &added) == CFG_OK && added) {
+            anyAdded = YES;
+        }
+    }
+    if (anyAdded && [self writeSharedRoutes:&nextShared atURL:_routesFileURL error:NULL]) {
+        cfg_shared_free(&_sharedRoutes);
+        _sharedRoutes = nextShared;
+        _sharedTags = sharedTagsArrayFromCfg(&_sharedRoutes);
+    } else {
+        cfg_shared_free(&nextShared);
+    }
+}
+
 - (BOOL)setSyncRoot:(nullable NSURL *)syncRootURL
     detectedExistingRoutes:(nullable BOOL *)outDetected
                      error:(NSError **)error {
@@ -1969,7 +2042,7 @@ routes_done:;
     if (!buildCfgFromState(&_localConfig, _stateApp ?: @{}, _stateNotes ?: @{}, &nextLocal, error)) return NO;
 
     if (syncRootURL) {
-        NSURL *canon = canonicalFolderURL(syncRootURL);
+        NSURL *canon = resolveEffectiveSyncRootURL(syncRootURL);
         if (![NSFileManager.defaultManager createDirectoryAtURL:canon withIntermediateDirectories:YES attributes:nil error:error]) {
             cfg_local_free(&nextLocal);
             return NO;
@@ -2023,7 +2096,19 @@ routes_done:;
     cfg_local_free(&nextLocal);
     if (!data) return NO;
     if (!JNWrite(data, _localConfigURL, error)) return NO;
-    return [self reload:error];
+    if (![self reload:error]) return NO;
+    if (_syncRootURL) {
+        NSMutableArray<NSString *> *allTags = [NSMutableArray array];
+        for (size_t i = 0; i < _sharedRoutes.route_count; ++i) {
+            NSString *t = [NSString stringWithUTF8String:_sharedRoutes.routes[i].tag];
+            if (t.length) [allTags addObject:t];
+        }
+        for (JNRecord *rec in _items) {
+            if (rec.tags.length) [allTags addObjectsFromArray:[rec.tags componentsSeparatedByString:@";"]];
+        }
+        [self mergeSharedTags:allTags];
+    }
+    return YES;
 }
 
 - (BOOL)setDefaultRelativeDirectory:(NSString *)relPath error:(NSError **)error {
@@ -2031,10 +2116,8 @@ routes_done:;
         return fail(error, @"Choose a sync root folder before changing the shared default folder.");
     }
     CfgSharedRoutes nextShared;
-    cfg_shared_init(&nextShared);
-    if (_sharedRoutes.default_dir) cfg_shared_set_default(&nextShared, _sharedRoutes.default_dir);
-    for (size_t i = 0; i < _sharedRoutes.route_count; ++i) {
-        cfg_shared_set_route(&nextShared, _sharedRoutes.routes[i].tag, _sharedRoutes.routes[i].path);
+    if (cfg_shared_copy(&_sharedRoutes, &nextShared) != CFG_OK) {
+        return fail(error, @"Not enough memory to update configuration.");
     }
     CfgResult r = cfg_shared_set_default(&nextShared, relPath.UTF8String);
     if (r != CFG_OK) {
@@ -2169,10 +2252,9 @@ routes_done:;
     if (!buildCfgFromState(&_localConfig, _stateApp ?: @{}, _stateNotes ?: @{}, &nextLocal, error)) return NO;
 
     CfgSharedRoutes nextShared;
-    cfg_shared_init(&nextShared);
-    if (_sharedRoutes.default_dir) cfg_shared_set_default(&nextShared, _sharedRoutes.default_dir);
-    for (size_t i = 0; i < _sharedRoutes.route_count; ++i) {
-        cfg_shared_set_route(&nextShared, _sharedRoutes.routes[i].tag, _sharedRoutes.routes[i].path);
+    if (cfg_shared_copy(&_sharedRoutes, &nextShared) != CFG_OK) {
+        cfg_local_free(&nextLocal);
+        return fail(error, @"Not enough memory to update routes.");
     }
 
     CfgRouteOrigin cOrigin = CFG_ORIGIN_LOCAL;
@@ -2214,10 +2296,8 @@ routes_done:;
     if (origin == JNRouteOriginShared) {
         if (!_routesFileURL) return fail(error, @"No sync root configured.");
         CfgSharedRoutes nextShared;
-        cfg_shared_init(&nextShared);
-        if (_sharedRoutes.default_dir) cfg_shared_set_default(&nextShared, _sharedRoutes.default_dir);
-        for (size_t i = 0; i < _sharedRoutes.route_count; ++i) {
-            cfg_shared_set_route(&nextShared, _sharedRoutes.routes[i].tag, _sharedRoutes.routes[i].path);
+        if (cfg_shared_copy(&_sharedRoutes, &nextShared) != CFG_OK) {
+            return fail(error, @"Not enough memory to update routes.");
         }
         bool removed = cfg_shared_remove_route(&nextShared, tag.UTF8String);
         if (removed && ![self writeSharedRoutes:&nextShared atURL:_routesFileURL error:error]) {

@@ -10,6 +10,7 @@ typedef struct ArchiveActions {
     BOOL (*open)(const wchar_t *id);
     BOOL (*remove)(const wchar_t *id);
     void (*settings)(HWND owner);
+    void (*create_note)(void);
 } ArchiveActions;
 
 HWND archive_show(HWND owner, Store *store, const ArchiveActions *actions);

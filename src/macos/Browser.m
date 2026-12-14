@@ -34,7 +34,7 @@
 - (void)setSelected:(BOOL)selected { _selected=selected; self.needsDisplay=YES; }
 - (void)mouseDown:(NSEvent *)event {
     NSPoint point=[self convertPoint:event.locationInWindow fromView:nil];
-    if(point.y>=self.bounds.size.height-27 && point.y<self.bounds.size.height-9) {
+    if(event.clickCount==1 && point.y>=self.bounds.size.height-27 && point.y<self.bounds.size.height-9) {
         CGFloat x=14;
         for(NSString *tag in [_entry[@"tags"] componentsSeparatedByString:@";"]) {
             NSString *label=[@"#" stringByAppendingString:tag]; CGFloat width=[label sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:11]}].width;
@@ -102,7 +102,17 @@
 @property(nonatomic, weak) JNBrowser *browser;
 @end
 @implementation JNCards
-- (void)mouseDown:(NSEvent *)event { [super mouseDown:event]; if(!(event.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagShift)) && self.selectionIndexPaths.count==1) [self.browser openSelected:nil]; }
+- (void)mouseDown:(NSEvent *)event {
+    [super mouseDown:event];
+    if(event.clickCount==2 && !(event.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagShift))) {
+        NSPoint point=[self convertPoint:event.locationInWindow fromView:nil];
+        NSIndexPath *hit=[self indexPathForItemAtPoint:point];
+        if(hit) {
+            self.selectionIndexPaths=[NSSet setWithObject:hit];
+            [self.browser openSelected:nil];
+        }
+    }
+}
 - (void)keyDown:(NSEvent *)event {
     if(event.keyCode==36 || event.keyCode==76) { [self.browser openSelected:nil]; return; }
     if(event.keyCode==51 || event.keyCode==117) { [self.browser trashSelected:nil]; return; }
@@ -524,6 +534,8 @@
     } else if(_modes.selectedSegment==1) {
         NSUInteger untagged=0;
         for(NSDictionary *entry in snapshot) { NSString *tags=entry[@"tags"]; if(!tags.length) ++untagged; else for(NSString *tag in [tags componentsSeparatedByString:@";"]) counts[tag]=@([counts[tag] unsignedIntegerValue]+1); }
+        for(JNFolderInfo *folder in self.app.store.configuredRoutes) { if(folder.routeTag.length && !counts[folder.routeTag]) counts[folder.routeTag]=@0; }
+        for(NSString *tag in self.app.store.sharedTags) { if(tag.length && !counts[tag]) counts[tag]=@0; }
         [items addObject:@{@"name":@"Untagged",@"count":[NSString stringWithFormat:@"%lu",(unsigned long)untagged],@"filter":@"-#"}];
         for(NSString *tag in [counts.allKeys sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]) [items addObject:@{@"name":[NSString stringWithFormat:@"#%@",tag],@"count":[counts[tag] stringValue],@"filter":tag}];
     } else {

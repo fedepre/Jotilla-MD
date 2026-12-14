@@ -407,6 +407,25 @@ static void test_explorer_and_search(void) {
         CHECK(list != NULL && search_edit != NULL && folder_tree != NULL);
         CHECK(ListView_GetItemCount(list) == 2);
 
+        /* Single click must NOT open a note; double-click must open it */
+        {
+            NMITEMACTIVATE nm = {0};
+            nm.hdr.hwndFrom = list;
+            nm.hdr.idFrom = 2;
+            nm.hdr.code = NM_CLICK;
+            nm.iItem = 0;
+            nm.ptAction.x = 40;
+            nm.ptAction.y = 60;
+            SendMessageW(browser, WM_NOTIFY, 2, (LPARAM)&nm);
+            CHECK(notes == NULL);
+
+            nm.hdr.code = NM_DBLCLK;
+            SendMessageW(browser, WM_NOTIFY, 2, (LPARAM)&nm);
+            CHECK(notes != NULL);
+            while (notes) destroy_note(notes);
+            pump(30);
+        }
+
         /* Search for "espresso" -> matches only Inbox Memo */
         SetWindowTextW(search_edit, L"espresso");
         pump(400);
@@ -442,6 +461,105 @@ static void test_explorer_and_search(void) {
     remove_tree(root);
 }
 
+/* --------------------------------------------------------------------------
+ * 4. Shared Tag Memory in routes.json & Smart Sync-Root Detection
+ * -------------------------------------------------------------------------- */
+static void test_shared_config_sync_and_smart_root(void) {
+    typedef struct SyncTestPaths {
+        wchar_t root[PATH_CAP], sync_dir[PATH_CAP], work_dir[PATH_CAP], empty_dir[PATH_CAP];
+        wchar_t picked_jotilla[PATH_CAP], picked_inbox[PATH_CAP];
+        wchar_t cfg1[PATH_CAP], fb1[PATH_CAP], cfg2[PATH_CAP], fb2[PATH_CAP], cfg3[PATH_CAP], fb3[PATH_CAP];
+    } SyncTestPaths;
+    SyncTestPaths *tp = (SyncTestPaths *)calloc(1, sizeof(*tp));
+    Store *pc1 = (Store *)calloc(1, sizeof(Store));
+    Store *pc2 = (Store *)calloc(1, sizeof(Store));
+    Store *pc3 = (Store *)calloc(1, sizeof(Store));
+    BOOL detected = FALSE;
+    CfgRouteOrigin origin = CFG_ORIGIN_DEFAULT;
+    unsigned moved = 0;
+    StoreRecord rec = {0};
+    char *routes_json = NULL;
+    size_t routes_len = 0;
+    TagCatalog cat = {0};
+
+    CHECK(tp && pc1 && pc2 && pc3);
+    if (!tp || !pc1 || !pc2 || !pc3) goto cleanup;
+
+    CHECK(make_temp_root(tp->root, L"task2"));
+    swprintf_s(tp->sync_dir, PATH_CAP, L"%s\\DriveRoot", tp->root);
+    swprintf_s(tp->work_dir, PATH_CAP, L"%s\\DriveRoot\\Work", tp->root);
+    swprintf_s(tp->empty_dir, PATH_CAP, L"%s\\DriveRoot\\Vuoto", tp->root);
+    swprintf_s(tp->picked_jotilla, PATH_CAP, L"%s\\DriveRoot\\Jotilla", tp->root);
+    swprintf_s(tp->picked_inbox, PATH_CAP, L"%s\\DriveRoot\\Jotilla\\Inbox", tp->root);
+    swprintf_s(tp->cfg1, PATH_CAP, L"%s\\pc1_local.json", tp->root);
+    swprintf_s(tp->fb1, PATH_CAP, L"%s\\pc1_fb", tp->root);
+    swprintf_s(tp->cfg2, PATH_CAP, L"%s\\pc2_local.json", tp->root);
+    swprintf_s(tp->fb2, PATH_CAP, L"%s\\pc2_fb", tp->root);
+    swprintf_s(tp->cfg3, PATH_CAP, L"%s\\pc3_local.json", tp->root);
+    swprintf_s(tp->fb3, PATH_CAP, L"%s\\pc3_fb", tp->root);
+
+    /* PC1 sets up sync root, two shared routes (#work with note, #vuoto empty), and a note with extra tags */
+    CHECK(store_open(pc1, tp->cfg1, tp->fb1));
+    pc1->testing = TRUE;
+    CHECK(store_set_sync_root(pc1, tp->sync_dir, &detected));
+    CHECK(detected == FALSE);
+    CHECK(store_assign_tag_route(pc1, L"work", tp->work_dir, &origin, &moved));
+    CHECK(store_assign_tag_route(pc1, L"vuoto", tp->empty_dir, &origin, &moved));
+
+    store_record_init_new(pc1, &rec, 0, 0);
+    rec.title = _wcsdup(L"Nota Condivisa");
+    rec.tags = _wcsdup(L"work;idee;urgente");
+    CHECK(store_save_note(pc1, &rec, "Contenuto condiviso", 19));
+
+    CHECK(store_read_file(pc1->routes_path, &routes_json, &routes_len, 64 * 1024));
+    CHECK(routes_json != NULL);
+    CHECK(routes_json && strstr(routes_json, "\"tags\"") != NULL);
+    CHECK(routes_json && strstr(routes_json, "\"idee\"") != NULL);
+    CHECK(routes_json && strstr(routes_json, "\"urgente\"") != NULL);
+    CHECK(routes_json && strstr(routes_json, "\"vuoto\"") != NULL);
+    CHECK(routes_json && strstr(routes_json, "\"work\"") != NULL);
+    free(routes_json);
+    routes_json = NULL;
+
+    /* PC2 mistakenly picks <DriveRoot>/Jotilla directly -> smart detection lifts sync_root to <DriveRoot> */
+    CHECK(store_open(pc2, tp->cfg2, tp->fb2));
+    pc2->testing = TRUE;
+    CHECK(store_set_sync_root(pc2, tp->picked_jotilla, &detected));
+    CHECK(detected == TRUE);
+    CHECK(_wcsicmp(pc2->sync_root, tp->sync_dir) == 0);
+    CHECK(pc2->configured_route_count == 2);
+    CHECK(pc2->record_count == 1);
+    CHECK(store_find_const(pc2, rec.id) != NULL);
+
+    /* PC2 builds tag catalog: inherits all known/route tags even when #vuoto has 0 notes */
+    CHECK(store_build_tag_catalog(pc2, &cat));
+    CHECK(cat.count == 4);
+    {
+        const TagCount *results[8];
+        int n = tags_suggest(&cat, L"vu", L"", results, 8);
+        CHECK(n == 1 && wcscmp(results[0]->name, L"vuoto") == 0 && results[0]->uses == 0);
+        n = tags_suggest(&cat, L"id", L"", results, 8);
+        CHECK(n == 1 && wcscmp(results[0]->name, L"idee") == 0 && results[0]->uses == 1);
+    }
+    tags_catalog_free(&cat);
+
+    /* PC3 mistakenly picks <DriveRoot>/Jotilla/Inbox -> smart detection lifts sync_root to <DriveRoot> */
+    CHECK(store_open(pc3, tp->cfg3, tp->fb3));
+    pc3->testing = TRUE;
+    CHECK(store_set_sync_root(pc3, tp->picked_inbox, &detected));
+    CHECK(detected == TRUE);
+    CHECK(_wcsicmp(pc3->sync_root, tp->sync_dir) == 0);
+    CHECK(pc3->record_count == 1);
+
+cleanup:
+    tags_catalog_free(&cat);
+    store_record_free_fields(&rec);
+    if (pc1) { store_free(pc1); free(pc1); }
+    if (pc2) { store_free(pc2); free(pc2); }
+    if (pc3) { store_free(pc3); free(pc3); }
+    if (tp) { remove_tree(tp->root); free(tp); }
+}
+
 int main(void) {
     testing = TRUE;
     instance = GetModuleHandleW(NULL);
@@ -454,6 +572,7 @@ int main(void) {
     test_store_and_routing();
     test_editor_pin_and_hints();
     test_explorer_and_search();
+    test_shared_config_sync_and_smart_root();
 
     DestroyWindow(controller);
     printf("win_m7a_checks: %d checks, %d failures\n", g_checks, g_failures);

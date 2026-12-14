@@ -579,9 +579,77 @@ static void test_filename_sanitization_and_collisions(void) {
     CHECK_STR_EQ(out, "Solo-2.md");
     free(out);
 
-    /* 6. Exhaustive collision error */
+    /* Exhaustive collision error */
     CHECK(cfg_resolve_filename_collision("Solo.md", "id1", always_exists, NULL, &out) == CFG_ERR_COLLISION);
     CHECK(out == NULL);
+}
+
+static void test_shared_tags_memory_and_copy(void) {
+    CfgSharedRoutes cfg;
+    CfgSharedRoutes copy;
+    bool added = false;
+    char *ser = NULL;
+    size_t ser_len = 0;
+
+    cfg_shared_init(&cfg);
+    CHECK(cfg_shared_set_default(&cfg, "Jotilla/Inbox") == CFG_OK);
+
+    /* Without tags, serialization must omit "tags" for backwards compatibility */
+    CHECK(cfg_shared_serialize(&cfg, &ser, &ser_len) == CFG_OK);
+    CHECK(strstr(ser, "\"tags\"") == NULL);
+    free(ser);
+    ser = NULL;
+
+    /* Normalization, sorting, deduplication */
+    CHECK(cfg_shared_add_tag(&cfg, " #Work ", &added) == CFG_OK && added == true);
+    CHECK(cfg_shared_add_tag(&cfg, "work", &added) == CFG_OK && added == false);
+    CHECK(cfg_shared_add_tag(&cfg, "alpha", &added) == CFG_OK && added == true);
+    CHECK(cfg_shared_add_tag(&cfg, "Urgente", &added) == CFG_OK && added == true);
+    CHECK(cfg.tag_count == 3);
+    CHECK_STR_EQ(cfg.tags[0], "alpha");
+    CHECK_STR_EQ(cfg.tags[1], "urgente");
+    CHECK_STR_EQ(cfg.tags[2], "work");
+    CHECK(cfg_shared_has_tag(&cfg, "#ALPHA"));
+    CHECK(!cfg_shared_has_tag(&cfg, "missing"));
+
+    CHECK(cfg_shared_serialize(&cfg, &ser, &ser_len) == CFG_OK);
+    CHECK(strstr(ser, "\"tags\"") != NULL);
+
+    CfgSharedRoutes parsed;
+    CHECK(cfg_shared_parse(ser, ser_len, &parsed) == CFG_OK);
+    CHECK(parsed.tag_count == 3);
+    CHECK_STR_EQ(parsed.tags[0], "alpha");
+    CHECK_STR_EQ(parsed.tags[1], "urgente");
+    CHECK_STR_EQ(parsed.tags[2], "work");
+    free(ser);
+    ser = NULL;
+
+    CHECK(cfg_shared_copy(&parsed, &copy) == CFG_OK);
+    CHECK(copy.tag_count == 3);
+    CHECK_STR_EQ(copy.default_dir, "Jotilla/Inbox");
+    CHECK(cfg_shared_remove_tag(&copy, "urgente") == true);
+    CHECK(copy.tag_count == 2);
+    CHECK(!cfg_shared_has_tag(&copy, "urgente"));
+    CHECK(parsed.tag_count == 3);
+
+    /* Reject malformed "tags" JSON */
+    CfgSharedRoutes bad;
+    const char *bad_type = "{\"default\":\"Jotilla/Inbox\",\"routes\":{},\"tags\":\"oops\"}";
+    CHECK(cfg_shared_parse(bad_type, strlen(bad_type), &bad) == CFG_ERR_SYNTAX);
+    const char *bad_el = "{\"default\":\"Jotilla/Inbox\",\"routes\":{},\"tags\":[123]}";
+    CHECK(cfg_shared_parse(bad_el, strlen(bad_el), &bad) == CFG_ERR_SYNTAX);
+
+    /* cfg_assign_tag_folder also records shared route tags in shared->tags */
+    CfgLocalConfig local;
+    cfg_local_init(&local);
+    CHECK(cfg_local_set_sync_root(&local, "/Users/mario/Drive") == CFG_OK);
+    CHECK(cfg_assign_tag_folder(&local, &parsed, "cliente-x", "/Users/mario/Drive/Clienti/X", false, NULL, NULL) == CFG_OK);
+    CHECK(cfg_shared_has_tag(&parsed, "cliente-x"));
+
+    cfg_local_free(&local);
+    cfg_shared_free(&copy);
+    cfg_shared_free(&parsed);
+    cfg_shared_free(&cfg);
 }
 
 int main(void) {
@@ -592,6 +660,7 @@ int main(void) {
     test_folder_classification_and_assignment();
     test_tag_routing_priority_and_folders();
     test_filename_sanitization_and_collisions();
+    test_shared_tags_memory_and_copy();
 
     printf("config_routes tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

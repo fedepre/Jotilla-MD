@@ -268,6 +268,97 @@ static const wchar_t *path_basename(const wchar_t *path) {
     return s && s[1] ? s + 1 : path;
 }
 
+static BOOL is_regular_file_win(const wchar_t *path) {
+    DWORD attr = GetFileAttributesW(path);
+    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static BOOL parent_dir_win(const wchar_t *canon_dir, wchar_t out_parent[STORE_PATH_CAP]) {
+    const wchar_t *s1, *s2, *s;
+    size_t len, plen;
+    if (!canon_dir || !*canon_dir) return FALSE;
+    len = wcslen(canon_dir);
+    /* Already at drive root ("C:\") or POSIX root ("/") */
+    if (len <= 3 && ((len == 3 && canon_dir[1] == L':' && canon_dir[2] == L'\\') ||
+                     (len == 1 && (canon_dir[0] == L'\\' || canon_dir[0] == L'/')))) {
+        return FALSE;
+    }
+    s1 = wcsrchr(canon_dir, L'\\');
+    s2 = wcsrchr(canon_dir, L'/');
+    s = s1 > s2 ? s1 : s2;
+    if (!s || s == canon_dir) return FALSE;
+    /* Preserve trailing backslash on drive root ("C:\") or UNC share check */
+    if (s == canon_dir + 2 && canon_dir[1] == L':') {
+        plen = 3;
+    } else if (canon_dir[0] == L'\\' && canon_dir[1] == L'\\') {
+        /* Reject climbing above \\server\share */
+        const wchar_t *p = canon_dir + 2;
+        int slashes = 0;
+        while (p < s) {
+            if (*p == L'\\') ++slashes;
+            ++p;
+        }
+        if (slashes < 1) return FALSE;
+        plen = (size_t)(s - canon_dir);
+    } else {
+        plen = (size_t)(s - canon_dir);
+    }
+    if (plen == 0 || plen >= STORE_PATH_CAP) return FALSE;
+    wmemcpy(out_parent, canon_dir, plen);
+    out_parent[plen] = L'\0';
+    return TRUE;
+}
+
+static void resolve_effective_sync_root(const wchar_t *picked_canon, wchar_t out_root[STORE_PATH_CAP]) {
+    typedef struct RootProbe {
+        wchar_t probe[STORE_PATH_CAP];
+        wchar_t p1[STORE_PATH_CAP];
+        wchar_t p2[STORE_PATH_CAP];
+    } RootProbe;
+    RootProbe *rp;
+    const wchar_t *base;
+    DWORD attr;
+
+    wcscpy_s(out_root, STORE_PATH_CAP, picked_canon);
+    rp = (RootProbe *)calloc(1, sizeof(*rp));
+    if (!rp) return;
+
+    if (swprintf_s(rp->probe, STORE_PATH_CAP, L"%s%sJotilla\\routes.json",
+                   picked_canon, picked_canon[wcslen(picked_canon) - 1] == L'\\' ? L"" : L"\\") >= 0 &&
+        is_regular_file_win(rp->probe)) {
+        free(rp);
+        return;
+    }
+
+    base = path_basename(picked_canon);
+    if (_wcsicmp(base, L"Jotilla") == 0 &&
+        swprintf_s(rp->probe, STORE_PATH_CAP, L"%s\\routes.json", picked_canon) >= 0 &&
+        is_regular_file_win(rp->probe) &&
+        parent_dir_win(picked_canon, rp->p1)) {
+        attr = GetFileAttributesW(rp->p1);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            wcscpy_s(out_root, STORE_PATH_CAP, rp->p1);
+            free(rp);
+            return;
+        }
+    }
+
+    if (parent_dir_win(picked_canon, rp->p1)) {
+        attr = GetFileAttributesW(rp->p1);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) &&
+            _wcsicmp(path_basename(rp->p1), L"Jotilla") == 0 &&
+            swprintf_s(rp->probe, STORE_PATH_CAP, L"%s\\routes.json", rp->p1) >= 0 &&
+            is_regular_file_win(rp->probe) &&
+            parent_dir_win(rp->p1, rp->p2)) {
+            attr = GetFileAttributesW(rp->p2);
+            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                wcscpy_s(out_root, STORE_PATH_CAP, rp->p2);
+            }
+        }
+    }
+    free(rp);
+}
+
 /* --------------------------------------------------------------------------
  * SHA-256, File Version & Self-Write Tracking Helpers
  * -------------------------------------------------------------------------- */
@@ -1590,7 +1681,41 @@ static BOOL upsert_store_record(Store *store, const StoreRecord *rec) {
     return TRUE;
 }
 
-BOOL store_save_note(Store *store, StoreRecord *rec, const char *body_utf8, size_t body_len) {
+static void add_csv_tags_to_shared(CfgSharedRoutes *shared, const wchar_t *csv, bool *any_added) {
+    const wchar_t *cursor = csv;
+    wchar_t tag_buf[TAG_NAME_CAP];
+    while (tags_next(&cursor, tag_buf)) {
+        char *u8 = NULL;
+        if (store_utf16_to_utf8(tag_buf, &u8, NULL)) {
+            bool added = false;
+            if (cfg_shared_add_tag(shared, u8, &added) == CFG_OK && added) {
+                *any_added = true;
+            }
+            free(u8);
+        }
+    }
+}
+
+static BOOL sync_shared_tags_from_csv(Store *store, const wchar_t *csv) {
+    CfgSharedRoutes next_shared;
+    bool any_added = false;
+    if (!store || !store->has_sync_root || !store->routes_path[0] || !csv || !*csv) return TRUE;
+    if (cfg_shared_copy(&store->shared_cfg, &next_shared) != CFG_OK) return FALSE;
+    add_csv_tags_to_shared(&next_shared, csv, &any_added);
+    if (any_added) {
+        if (!write_shared_routes_file(store, &next_shared, store->routes_path)) {
+            cfg_shared_free(&next_shared);
+            return FALSE;
+        }
+        cfg_shared_free(&store->shared_cfg);
+        store->shared_cfg = next_shared;
+    } else {
+        cfg_shared_free(&next_shared);
+    }
+    return TRUE;
+}
+
+static BOOL store_save_note_core(Store *store, StoreRecord *rec, const char *body_utf8, size_t body_len) {
     wchar_t cur_path[STORE_PATH_CAP], dest_dir[STORE_PATH_CAP], dest_tag[TAG_NAME_CAP] = L"";
     wchar_t desired_name[STORE_NAME_CAP], target_name[STORE_NAME_CAP], target_path[STORE_PATH_CAP];
     wchar_t *derived_w = NULL;
@@ -1775,6 +1900,14 @@ BOOL store_save_note(Store *store, StoreRecord *rec, const char *body_utf8, size
     rec->display_title = derived_w;
 
     upsert_store_record(store, rec);
+    return TRUE;
+}
+
+BOOL store_save_note(Store *store, StoreRecord *rec, const char *body_utf8, size_t body_len) {
+    if (!store_save_note_core(store, rec, body_utf8, body_len)) return FALSE;
+    if (store->has_sync_root && rec->tags && rec->tags[0]) {
+        sync_shared_tags_from_csv(store, rec->tags);
+    }
     return TRUE;
 }
 
@@ -2025,16 +2158,47 @@ BOOL store_save_local_config(Store *store) {
  * Sync Root, Tag Routing & Retroactive Relocation
  * -------------------------------------------------------------------------- */
 
+static BOOL sync_all_store_tags_to_shared(Store *store) {
+    CfgSharedRoutes next_shared;
+    bool any_added = false;
+    size_t i;
+    if (!store || !store->has_sync_root || !store->routes_path[0]) return TRUE;
+    if (cfg_shared_copy(&store->shared_cfg, &next_shared) != CFG_OK) return FALSE;
+    for (i = 0; i < next_shared.route_count; ++i) {
+        bool added = false;
+        if (cfg_shared_add_tag(&next_shared, next_shared.routes[i].tag, &added) == CFG_OK && added) {
+            any_added = true;
+        }
+    }
+    for (i = 0; i < store->record_count; ++i) {
+        if (store->records[i].tags && store->records[i].tags[0]) {
+            add_csv_tags_to_shared(&next_shared, store->records[i].tags, &any_added);
+        }
+    }
+    if (any_added) {
+        if (!write_shared_routes_file(store, &next_shared, store->routes_path)) {
+            cfg_shared_free(&next_shared);
+            return FALSE;
+        }
+        cfg_shared_free(&store->shared_cfg);
+        store->shared_cfg = next_shared;
+    } else {
+        cfg_shared_free(&next_shared);
+    }
+    return TRUE;
+}
+
 BOOL store_set_sync_root(Store *store, const wchar_t *sync_root_dir, BOOL *out_detected_routes) {
-    wchar_t canon[STORE_PATH_CAP], routes_w[STORE_PATH_CAP];
+    wchar_t canon[STORE_PATH_CAP], effective[STORE_PATH_CAP], routes_w[STORE_PATH_CAP];
     char *sr_u8 = NULL, *rp_u8 = NULL;
     if (out_detected_routes) *out_detected_routes = FALSE;
     if (!store) return FALSE;
 
     if (sync_root_dir && *sync_root_dir) {
         if (!canonical_dir_win(sync_root_dir, canon)) return FALSE;
-        if (!store_ensure_dir(canon)) return FALSE;
-        if (!store_utf16_to_utf8(canon, &sr_u8, NULL)) return FALSE;
+        resolve_effective_sync_root(canon, effective);
+        if (!store_ensure_dir(effective)) return FALSE;
+        if (!store_utf16_to_utf8(effective, &sr_u8, NULL)) return FALSE;
         if (cfg_routes_file_path(sr_u8, CFG_SEP_WINDOWS, &rp_u8) != CFG_OK || !rp_u8) {
             free(sr_u8); free(rp_u8); return FALSE;
         }
@@ -2072,7 +2236,9 @@ BOOL store_set_sync_root(Store *store, const wchar_t *sync_root_dir, BOOL *out_d
     }
 
     if (!store_save_local_config(store)) return FALSE;
-    return store_reload(store);
+    if (!store_reload(store)) return FALSE;
+    if (store->has_sync_root) sync_all_store_tags_to_shared(store);
+    return TRUE;
 }
 
 BOOL store_classify_folder(const Store *store, const wchar_t *folder_path,
@@ -2171,7 +2337,6 @@ BOOL store_assign_tag_route(Store *store, const wchar_t *tag, const wchar_t *fol
     char *tag_u8 = NULL, *norm_u8 = NULL, *fp_u8 = NULL;
     CfgRouteOrigin origin = CFG_ORIGIN_LOCAL;
     CfgSharedRoutes next_shared;
-    size_t i;
 
     if (out_moved_count) *out_moved_count = 0;
     if (!store || !tag || !*tag || !folder_path || !*folder_path) return FALSE;
@@ -2187,10 +2352,8 @@ BOOL store_assign_tag_route(Store *store, const wchar_t *tag, const wchar_t *fol
     }
     if (!store_utf16_to_utf8(canon, &fp_u8, NULL)) { free(norm_u8); return FALSE; }
 
-    cfg_shared_init(&next_shared);
-    if (store->shared_cfg.default_dir) cfg_shared_set_default(&next_shared, store->shared_cfg.default_dir);
-    for (i = 0; i < store->shared_cfg.route_count; ++i) {
-        cfg_shared_set_route(&next_shared, store->shared_cfg.routes[i].tag, store->shared_cfg.routes[i].path);
+    if (cfg_shared_copy(&store->shared_cfg, &next_shared) != CFG_OK) {
+        free(norm_u8); free(fp_u8); return FALSE;
     }
 
     if (cfg_assign_tag_folder(&store->local_cfg, &next_shared, norm_u8, fp_u8, true, &origin, NULL) != CFG_OK) {
@@ -2220,14 +2383,9 @@ BOOL store_remove_tag_route(Store *store, const wchar_t *tag, CfgRouteOrigin ori
 
     if (origin == CFG_ORIGIN_SHARED) {
         CfgSharedRoutes next_shared;
-        size_t i;
         bool removed;
         if (!store->has_sync_root || !store->routes_path[0]) { free(tag_u8); return FALSE; }
-        cfg_shared_init(&next_shared);
-        if (store->shared_cfg.default_dir) cfg_shared_set_default(&next_shared, store->shared_cfg.default_dir);
-        for (i = 0; i < store->shared_cfg.route_count; ++i) {
-            cfg_shared_set_route(&next_shared, store->shared_cfg.routes[i].tag, store->shared_cfg.routes[i].path);
-        }
+        if (cfg_shared_copy(&store->shared_cfg, &next_shared) != CFG_OK) { free(tag_u8); return FALSE; }
         removed = cfg_shared_remove_route(&next_shared, tag_u8);
         free(tag_u8);
         if (removed && !write_shared_routes_file(store, &next_shared, store->routes_path)) {
@@ -2250,25 +2408,71 @@ BOOL store_remove_tag_route(Store *store, const wchar_t *tag, CfgRouteOrigin ori
     return TRUE;
 }
 
+static int tag_count_compare(const void *a, const void *b) {
+    const TagCount *ta = (const TagCount *)a;
+    const TagCount *tb = (const TagCount *)b;
+    return CompareStringOrdinal(ta->name, -1, tb->name, -1, TRUE) - CSTR_EQUAL;
+}
+
+static BOOL catalog_merge_tag(TagCatalog *catalog, const wchar_t *tag, BOOL *out_added) {
+    size_t i;
+    TagCount *grown;
+    if (!tag || !*tag) return TRUE;
+    for (i = 0; i < catalog->count; ++i) {
+        if (CompareStringOrdinal(catalog->items[i].name, -1, tag, -1, TRUE) == CSTR_EQUAL) return TRUE;
+    }
+    grown = (TagCount *)realloc(catalog->items, (catalog->count + 1) * sizeof(*grown));
+    if (!grown) return FALSE;
+    catalog->items = grown;
+    wcscpy_s(catalog->items[catalog->count].name, TAG_NAME_CAP, tag);
+    catalog->items[catalog->count].uses = 0;
+    ++catalog->count;
+    *out_added = TRUE;
+    return TRUE;
+}
+
 BOOL store_build_tag_catalog(const Store *store, TagCatalog *catalog) {
     TagStore ts = {0};
     size_t i;
-    BOOL ok;
+    BOOL ok = TRUE, added_extra = FALSE;
     memset(catalog, 0, sizeof(*catalog));
-    if (!store || !store->record_count) return TRUE;
-    ts.items = (TagRecord *)calloc(store->record_count, sizeof(TagRecord));
-    if (!ts.items) return FALSE;
-    for (i = 0; i < store->record_count; ++i) {
-        if (store->records[i].tags && store->records[i].tags[0]) {
-            wcscpy_s(ts.items[ts.count].id, 80, store->records[i].id);
-            ts.items[ts.count].tags = _wcsdup(store->records[i].tags);
-            if (!ts.items[ts.count].tags) { tags_store_free(&ts); return FALSE; }
-            ++ts.count;
+    if (!store) return TRUE;
+    if (store->record_count > 0) {
+        ts.items = (TagRecord *)calloc(store->record_count, sizeof(TagRecord));
+        if (!ts.items) return FALSE;
+        for (i = 0; i < store->record_count; ++i) {
+            if (store->records[i].tags && store->records[i].tags[0]) {
+                wcscpy_s(ts.items[ts.count].id, 80, store->records[i].id);
+                ts.items[ts.count].tags = _wcsdup(store->records[i].tags);
+                if (!ts.items[ts.count].tags) { tags_store_free(&ts); return FALSE; }
+                ++ts.count;
+            }
+        }
+        ok = tags_catalog_build(&ts, catalog);
+        tags_store_free(&ts);
+        if (!ok) return FALSE;
+    }
+    for (i = 0; i < store->configured_route_count; ++i) {
+        if (!catalog_merge_tag(catalog, store->configured_routes[i].tag, &added_extra)) {
+            tags_catalog_free(catalog);
+            return FALSE;
         }
     }
-    ok = tags_catalog_build(&ts, catalog);
-    tags_store_free(&ts);
-    return ok;
+    if (store->has_sync_root) {
+        for (i = 0; i < store->shared_cfg.tag_count; ++i) {
+            wchar_t wtag[TAG_NAME_CAP];
+            if (utf8_to_wide_buf(store->shared_cfg.tags[i], wtag, TAG_NAME_CAP)) {
+                if (!catalog_merge_tag(catalog, wtag, &added_extra)) {
+                    tags_catalog_free(catalog);
+                    return FALSE;
+                }
+            }
+        }
+    }
+    if (added_extra && catalog->count > 1) {
+        qsort(catalog->items, catalog->count, sizeof(*catalog->items), tag_count_compare);
+    }
+    return TRUE;
 }
 
 /* --------------------------------------------------------------------------

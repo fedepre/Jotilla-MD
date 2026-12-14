@@ -154,7 +154,11 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
                 if ([panel runModal]==NSModalResponseOK && panel.URL) {
                     BOOL detected=NO;
                     if (![self.store setSyncRoot:panel.URL detectedExistingRoutes:&detected error:&error]) JNError(error);
+                } else {
+                    [self.store saveMetadata:NULL];
                 }
+            } else {
+                [self.store saveMetadata:NULL];
             }
         }
     } else {
@@ -172,7 +176,10 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     if (status!=noErr) NSLog(@"Jotilla: global shortcut unavailable (%d); use the menu bar item.",(int)status);
     /* Restoring an existing session never activates the app or creates a note. */
     [self restore]; _launched=YES;
-    if (!self.store.records.count && !self.startup) [self newNote:nil];
+    if (!self.startup) {
+        [self browse:nil];
+        if (!self.notes.count) [self newNote:nil];
+    }
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
 }
 - (void)restore {

@@ -10,6 +10,8 @@ typedef struct SettingsActions {
     void (*on_routes_changed)(void);
 } SettingsActions;
 
+HRESULT settings_pick_folder(HWND owner, const wchar_t *initial, const wchar_t *title,
+                             const wchar_t *ok_label, wchar_t out_path[STORE_PATH_CAP]);
 HWND settings_show(HWND owner, Store *store, const SettingsActions *actions);
 void settings_refresh(void);
 void settings_close(void);

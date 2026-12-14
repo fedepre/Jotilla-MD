@@ -361,7 +361,26 @@ static void test_reconcile_and_conflicts(void) {
         store_record_free_fields(&r_clean);
     }
 
-    /* External routes.json update adding #cliente-b + new note */
+    /* Self-write when saving a note with a brand-new shared tag updates routes.json without external changes */
+    {
+        StoreRecord r_tag;
+        wchar_t t_path[PATH_CAP];
+        store_record_init_new(&s, &r_tag, 0, 2);
+        r_tag.title = _wcsdup(L"Tagged Note");
+        r_tag.tags = _wcsdup(L"nuovo-tag-sync");
+        CHECK(store_save_note(&s, &r_tag, "Tag body", 8));
+        CHECK(store_record_path(&s, &r_tag, t_path));
+        {
+            const wchar_t *paths[2] = {t_path, s.routes_path};
+            CHECK(store_reconcile_external(&s, paths, 2, test_dirty_cb, &ds, &changes));
+            CHECK(!store_external_changes_any(&changes));
+            store_external_changes_free(&changes);
+        }
+        CHECK(store_remove_note(&s, r_tag.id));
+        store_record_free_fields(&r_tag);
+    }
+
+    /* External routes.json update adding #cliente-b, known tag "from-mac", and new note */
     {
         const char *new_routes =
             "{\n"
@@ -369,10 +388,13 @@ static void test_reconcile_and_conflicts(void) {
             "  \"routes\": {\n"
             "    \"cliente-a\": \"ClientA\",\n"
             "    \"cliente-b\": \"ClientB\"\n"
-            "  }\n"
+            "  },\n"
+            "  \"tags\": [\"from-mac\"]\n"
             "}\n";
         const char *b_md = "# Nota B\nContenuto B\n";
         const wchar_t *p[1] = {s.routes_path};
+        TagCatalog cat = {0};
+        const TagCount *results[4];
         CHECK(store_ensure_dir(route_b));
         swprintf_s(b_file, PATH_CAP, L"%s\\b-note.md", route_b);
         CHECK(store_write_atomic(b_file, b_md, strlen(b_md)));
@@ -385,6 +407,9 @@ static void test_reconcile_and_conflicts(void) {
             const StoreRecord *br = store_find_const(&s, L"b-note");
             CHECK(br && br->tags && wcscmp(br->tags, L"cliente-b") == 0);
         }
+        CHECK(store_build_tag_catalog(&s, &cat));
+        CHECK(tags_suggest(&cat, L"from-", L"", results, 4) == 1 && wcscmp(results[0]->name, L"from-mac") == 0);
+        tags_catalog_free(&cat);
         store_external_changes_free(&changes);
     }
 

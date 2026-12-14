@@ -126,6 +126,8 @@ static void set_sidebar_mode(Archive *archive, int mode);
 static void calendar_update(Archive *archive);
 static void calendar_mode(Archive *archive, BOOL enabled);
 static void load_preview(ArchiveEntry *entry);
+static LRESULT CALLBACK archive_input_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
+                                           UINT_PTR subclass, DWORD_PTR data);
 
 static int row_entry_index(const Archive *archive, int row) {
     if (archive->results) return archive->results->hits[row].index;
@@ -790,6 +792,7 @@ static void calendar_mode(Archive *archive, BOOL enabled) {
             MessageBoxW(archive->window, L"The calendar could not be opened.", L"Jotilla", MB_OK | MB_ICONERROR);
             return;
         }
+        SetWindowSubclass(archive->calendar, archive_input_proc, 1, (DWORD_PTR)archive);
     }
     calendar_list_close(archive->window);
     if (enabled) {
@@ -977,6 +980,14 @@ static LRESULT CALLBACK archive_input_proc(HWND window, UINT message, WPARAM wpa
     Archive *archive = (Archive *)data;
     (void)subclass;
     if (message == WM_KEYDOWN) {
+        if (wparam == 'N' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_SHIFT) >= 0) {
+            if (archive->actions.create_note) archive->actions.create_note();
+            return 0;
+        }
+        if (wparam == VK_OEM_COMMA && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_SHIFT) >= 0) {
+            if (archive->actions.settings) archive->actions.settings(archive->window);
+            return 0;
+        }
         if (wparam == 'F' && GetKeyState(VK_CONTROL) < 0) {
             SetFocus(archive->search);
             SendMessageW(archive->search, EM_SETSEL, 0, -1);
@@ -1005,7 +1016,9 @@ static LRESULT CALLBACK archive_input_proc(HWND window, UINT message, WPARAM wpa
             return 0;
         }
     }
-    if (message == WM_CHAR && (wparam == L'\r' || wparam == 27 || (wparam == 6 && GetKeyState(VK_CONTROL) < 0))) return 0;
+    if (message == WM_CHAR && (wparam == L'\r' || wparam == 27 ||
+        (GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 &&
+         (wparam == 6 || wparam == 14 || wparam == L',')))) return 0;
     return DefSubclassProc(window, message, wparam, lparam);
 }
 
@@ -1222,6 +1235,10 @@ static LRESULT CALLBACK archive_proc(HWND window, UINT message, WPARAM wparam, L
             if (!refresh_archive(archive, TRUE, TRUE)) SetWindowTextW(window, L"Refresh failed. Press F5 to retry.");
             return 0;
         }
+        if (wparam == 'N' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_SHIFT) >= 0) {
+            if (archive->actions.create_note) archive->actions.create_note();
+            return 0;
+        }
         if (wparam == 'F' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
             SetFocus(archive->search);
             SendMessageW(archive->search, EM_SETSEL, 0, -1);
@@ -1331,11 +1348,18 @@ static LRESULT CALLBACK archive_proc(HWND window, UINT message, WPARAM wparam, L
                      L"No matching notes");
             return TRUE;
         case NM_CLICK:
-            if (GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0 &&
-                !click_tag(archive, (NMITEMACTIVATE *)header)) {
-                open_archive_item(archive, ((NMITEMACTIVATE *)header)->iItem);
+            if (GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0) {
+                click_tag(archive, (NMITEMACTIVATE *)header);
             }
             return 0;
+        case NM_DBLCLK: {
+            const NMITEMACTIVATE *click = (const NMITEMACTIVATE *)header;
+            if (click->iItem >= 0 && click->iItem < archive->visible &&
+                !click_tag(archive, click)) {
+                open_archive_item(archive, click->iItem);
+            }
+            return 0;
+        }
         case NM_RCLICK: {
             POINT point;
             GetCursorPos(&point);
@@ -1348,6 +1372,9 @@ static LRESULT CALLBACK archive_proc(HWND window, UINT message, WPARAM wparam, L
             if (key == VK_DELETE) delete_archive_selection(archive);
             if (key == VK_F5 && !refresh_archive(archive, TRUE, TRUE))
                 MessageBoxW(window, L"The archive could not be refreshed.", L"Jotilla", MB_OK | MB_ICONERROR);
+            if (key == 'N' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_SHIFT) >= 0) {
+                if (archive->actions.create_note) archive->actions.create_note();
+            }
             if (key == 'A' && GetKeyState(VK_CONTROL) < 0)
                 ListView_SetItemState(archive->list, -1, LVIS_SELECTED, LVIS_SELECTED);
             return 0;

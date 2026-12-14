@@ -2662,9 +2662,13 @@ static BOOL delete_archived_note(const wchar_t *id) {
     return TRUE;
 }
 
+static void create_new_note_cb(void) {
+    if (!new_note()) report_error(NULL, L"A new note could not be created. Check the notes folder.");
+}
+
 static HWND browse_notes(void) {
     static const ArchiveActions actions = {
-        save_all_non_conflicted, reload_all_notes, open_archived_note, delete_archived_note, show_settings
+        save_all_non_conflicted, reload_all_notes, open_archived_note, delete_archived_note, show_settings, create_new_note_cb
     };
     HWND browser = archive_show(controller, &app_store, &actions);
     if (!browser) report_error(controller, L"The notes archive could not be opened.");
@@ -2926,12 +2930,54 @@ static BOOL resolve_app_paths(wchar_t local_cfg[PATH_CAP], wchar_t fallback_note
     }
 }
 
+enum { ONBOARD_CHOOSE_SYNC = 1001, ONBOARD_LOCAL_DEFAULT };
+
+static void maybe_run_first_launch_onboarding(void) {
+    const TASKDIALOG_BUTTON buttons[] = {
+        {ONBOARD_CHOOSE_SYNC, L"Choose Sync Folder...\nSync notes, tag folders, and known tags across devices via routes.json"},
+        {ONBOARD_LOCAL_DEFAULT, L"Use Local Default\nKeep notes only on this PC for now (you can connect Cloud Sync anytime in Sync & Folders)"}
+    };
+    TASKDIALOGCONFIG dialog = {0};
+    INITCOMMONCONTROLSEX icc = {sizeof(icc), ICC_WIN95_CLASSES};
+    int choice = IDCANCEL;
+    HRESULT result;
+
+    InitCommonControlsEx(&icc);
+    dialog.cbSize = sizeof(dialog);
+    dialog.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION;
+    dialog.pszWindowTitle = L"Jotilla";
+    dialog.pszMainInstruction = L"Set up your Cloud Sync folder";
+    dialog.pszContent = L"Choose your Google Drive, OneDrive, or Dropbox folder to sync notes, tag routes, and tags across devices.\n\n"
+                        L"If you already use Jotilla on another PC or Mac, choosing your sync folder (or its Jotilla folder) will load your existing routes, tags, and notes automatically.";
+    dialog.cButtons = ARRAYSIZE(buttons);
+    dialog.pButtons = buttons;
+    dialog.nDefaultButton = ONBOARD_CHOOSE_SYNC;
+
+    result = TaskDialogIndirect(&dialog, &choice, NULL, NULL);
+    if (SUCCEEDED(result) && choice == ONBOARD_CHOOSE_SYNC) {
+        wchar_t picked[PATH_CAP];
+        HRESULT pick_hr = settings_pick_folder(
+            NULL, NULL,
+            L"Select your Cloud Sync root folder (Google Drive, OneDrive, Dropbox)",
+            L"Use Sync Folder", picked);
+        if (SUCCEEDED(pick_hr)) {
+            BOOL detected = FALSE;
+            if (!store_set_sync_root(&app_store, picked, &detected)) {
+                report_error(NULL, L"The selected sync folder could not be configured. Check permissions or routes.json syntax.");
+            }
+            return;
+        }
+    }
+    store_save_local_config(&app_store);
+}
+
 int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR command, _In_ int show) {
     HANDLE mutex;
     wchar_t local_cfg[PATH_CAP], fallback_notes[PATH_CAP];
     MSG message;
     int result;
     BOOL hotkey, startup = !_wcsicmp(command, L"--startup");
+    BOOL had_local_config = FALSE;
     SHORT plus;
     UINT key, modifiers;
     (void)previous; (void)show;
@@ -2947,12 +2993,22 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
     }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-    if (!resolve_app_paths(local_cfg, fallback_notes) || !store_open(&app_store, local_cfg, fallback_notes)) {
+    if (!resolve_app_paths(local_cfg, fallback_notes)) {
+        report_error(NULL, L"Your notes archive or sync root is unavailable. Reconnect its drive or check local_config.json.");
+        CloseHandle(mutex);
+        return 1;
+    }
+    had_local_config = (GetFileAttributesW(local_cfg) != INVALID_FILE_ATTRIBUTES);
+    if (!store_open(&app_store, local_cfg, fallback_notes)) {
         report_error(NULL, L"Your notes archive or sync root is unavailable. Reconnect its drive or check local_config.json.");
         CloseHandle(mutex);
         return 1;
     }
     load_preferences();
+    if (!had_local_config && !startup && !app_store.has_sync_root) {
+        maybe_run_first_launch_onboarding();
+        load_preferences();
+    }
     app_icon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
     if (!register_classes()) { store_free(&app_store); CloseHandle(mutex); return 1; }
     controller = CreateWindowExW(WS_EX_TOOLWINDOW, APP_CLASS, L"Jotilla", WS_OVERLAPPED,
@@ -2981,8 +3037,11 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
         report_error(NULL, L"Some notes could not be opened. Their original Markdown files are still in the archive.");
     }
     startup_restore = FALSE;
-    if (!startup && !notes && !new_note()) {
-        report_error(NULL, L"The first note could not be created.");
+    if (!startup) {
+        browse_notes();
+        if (!notes && !new_note()) {
+            report_error(NULL, L"The first note could not be created.");
+        }
     }
     while ((result = GetMessageW(&message, NULL, 0, 0)) > 0) {
         TranslateMessage(&message);
