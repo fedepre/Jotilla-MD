@@ -410,7 +410,7 @@
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; [_queue cancelAllOperations]; [_previewQueue cancelAllOperations]; [_debounce invalidate]; [_sidebarTooltipTimer invalidate]; [_sidebarTooltipPanel orderOut:nil]; }
 - (void)showWindow:(id)sender {
-    [self.window deminiaturize:nil]; [super showWindow:sender]; [self.window makeKeyAndOrderFront:nil];
+    [self.window deminiaturize:nil]; [super showWindow:sender]; [self.window orderFrontRegardless]; [self.window makeKeyAndOrderFront:nil];
     [self updateCardLayout];
     if(_needsRefresh) [self refresh];
 }

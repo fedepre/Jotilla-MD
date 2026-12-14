@@ -177,8 +177,11 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     /* Restoring an existing session never activates the app or creates a note. */
     [self restore]; _launched=YES;
     if (!self.startup) {
-        [self browse:nil];
-        if (!self.notes.count) [self newNote:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_quitting) return;
+            [self browse:nil];
+            if (!self.notes.count) [self newNote:nil];
+        });
     }
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
 }

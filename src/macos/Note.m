@@ -10,14 +10,12 @@ NSColor *JNColor(COLORREF color) {
 }
 void JNError(NSError *error) { if (error) [NSApp presentError:error]; }
 void JNActivate(void) {
-    if (@available(macOS 14.0, *)) [NSApp activate];
-    else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        /* Compatibility with the macOS 13 deployment target. */
-        [NSApp activateIgnoringOtherApps:YES];
+    /* Accessory (menu-bar) apps need non-cooperative activation on macOS 14+
+       so Note Explorer and notes reliably surface on manual launch or hotkey. */
+    [NSApp activateIgnoringOtherApps:YES];
 #pragma clang diagnostic pop
-    }
 }
 NSString *JNAsk(NSString *title, NSString *value) {
     NSAlert *alert = [NSAlert new]; alert.messageText = title;
