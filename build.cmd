@@ -8,7 +8,7 @@ if not exist dist mkdir dist
 set "JOTILLA_CFLAGS=/nologo /TC /std:c17 /W4 /WX /O2 /MT /utf-8 /Isrc /Fd"build\compiler.pdb""
 if /i "%~1"=="test-checked" set "JOTILLA_CFLAGS=/nologo /TC /std:c17 /W4 /WX /Od /MTd /RTC1 /Zi /utf-8 /Isrc /Fd"build\compiler.pdb""
 set "JOTILLA_CORE_OBJS=build\md_doc.obj build\md_format.obj build\json_lite.obj build\config_routes.obj"
-set "JOTILLA_WIN_OBJS=build\store.obj build\md_richedit.obj build\shortcuts_hint.obj build\settings.obj"
+set "JOTILLA_WIN_OBJS=build\store.obj build\watcher.obj build\md_richedit.obj build\shortcuts_hint.obj build\settings.obj"
 set "JOTILLA_LIBS=%JOTILLA_CORE_OBJS% %JOTILLA_WIN_OBJS% build\archive.obj build\calendar.obj build\date.obj build\metadata.obj build\tags.obj build\search.obj build\location.obj build\colors.obj build\palette_picker.obj build\palette_art.obj user32.lib gdi32.lib shell32.lib dwmapi.lib comctl32.lib comdlg32.lib uxtheme.lib normaliz.lib ole32.lib uuid.lib"
 set "JOTILLA_MANIFEST=/MANIFEST:EMBED /MANIFESTINPUT:src\app.manifest"
 if /i "%~1"=="analyze" goto analyze
@@ -30,6 +30,8 @@ if not "%errorlevel%"=="0" exit /b 1
 cl %JOTILLA_CFLAGS% /c src\core\config_routes.c /Fo"build\config_routes.obj"
 if not "%errorlevel%"=="0" exit /b 1
 cl %JOTILLA_CFLAGS% /c src\store.c /Fo"build\store.obj"
+if not "%errorlevel%"=="0" exit /b 1
+cl %JOTILLA_CFLAGS% /c src\watcher.c /Fo"build\watcher.obj"
 if not "%errorlevel%"=="0" exit /b 1
 cl %JOTILLA_CFLAGS% /c src\md_richedit.c /Fo"build\md_richedit.obj"
 if not "%errorlevel%"=="0" exit /b 1
@@ -107,6 +109,10 @@ cl %JOTILLA_CFLAGS% tests\win_m7a_checks.c /Fo"build\win_m7a_checks.obj" /Fe"bui
 if not "%errorlevel%"=="0" exit /b 1
 build\win_m7a_checks.exe
 if not "%errorlevel%"=="0" exit /b 1
+cl %JOTILLA_CFLAGS% tests\win_m7b_checks.c /Fo"build\win_m7b_checks.obj" /Fe"build\win_m7b_checks.exe" /link build\jotilla.res /SUBSYSTEM:CONSOLE %JOTILLA_MANIFEST% %JOTILLA_LIBS%
+if not "%errorlevel%"=="0" exit /b 1
+build\win_m7b_checks.exe
+if not "%errorlevel%"=="0" exit /b 1
 cl %JOTILLA_CFLAGS% tests\setup_checks.c /Fo"build\setup_checks.obj" /Fe"build\setup_checks.exe" /link /SUBSYSTEM:CONSOLE %JOTILLA_MANIFEST% user32.lib shell32.lib ole32.lib uuid.lib advapi32.lib comctl32.lib
 if not "%errorlevel%"=="0" exit /b 1
 build\setup_checks.exe
@@ -155,7 +161,7 @@ exit /b %errorlevel%
 :analyze
 rem C6553 comes from the SDK's LCMapStringEx annotation, not application code.
 rem The single search worker uses a bounded 26 KiB streaming buffer on its 1 MiB stack.
-cl %JOTILLA_CFLAGS% /analyze /analyze:stacksize 32768 /wd6553 /c src\core\md_doc.c src\core\md_format.c src\core\json_lite.c src\core\config_routes.c src\store.c src\md_richedit.c src\shortcuts_hint.c src\settings.c src\jotilla.c src\archive.c src\calendar.c src\date.c src\metadata.c src\tags.c src\search.c src\location.c src\colors.c src\palette_picker.c src\palette_art.c src\setup.c /Fo"build\\"
+cl %JOTILLA_CFLAGS% /analyze /analyze:stacksize 32768 /wd6553 /c src\core\md_doc.c src\core\md_format.c src\core\json_lite.c src\core\config_routes.c src\store.c src\watcher.c src\md_richedit.c src\shortcuts_hint.c src\settings.c src\jotilla.c src\archive.c src\calendar.c src\date.c src\metadata.c src\tags.c src\search.c src\location.c src\colors.c src\palette_picker.c src\palette_art.c src\setup.c /Fo"build\\"
 exit /b %errorlevel%
 
 :compiler

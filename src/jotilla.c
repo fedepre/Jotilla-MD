@@ -29,6 +29,7 @@
 #include "md_richedit.h"
 #include "shortcuts_hint.h"
 #include "settings.h"
+#include "watcher.h"
 
 #define APP_CLASS APP_CONTROLLER
 #define NOTE_CLASS APP_NOTE
@@ -40,6 +41,10 @@
 #define TRAY_MESSAGE (WM_APP + 1)
 #define NEW_NOTE_MESSAGE (WM_APP + 2)
 #define NOTE_DATE_MESSAGE (WM_APP + 3)
+#define WATCHER_NOTIFY_MESSAGE (WM_APP + 4)
+#define IDC_CONFLICT_PRIMARY 20
+#define IDC_CONFLICT_SECONDARY 21
+#define CONFLICT_BAR_COLOR RGB(247, 224, 178)
 #define EXIT_COMMAND 1
 #define NOTE_WIDTH 300
 #define NOTE_HEIGHT 240
@@ -90,7 +95,7 @@ struct Note {
     WNDPROC edit_proc;
     ITextDocument *document;
     HBRUSH brush;
-    HFONT font;
+    HFONT font, ui_font;
     HPEN pen;
     wchar_t *accepted_text;
     size_t text_capacity;
@@ -100,12 +105,12 @@ struct Note {
     int width, height, wheel_delta, scroll_delta;
     SIZE text_extent;
     unsigned dirty;
-    HWND tip_ctrl;
+    HWND tip_ctrl, conflict_primary, conflict_secondary;
     wchar_t tip_label[96];
     ShortcutsHint *shortcuts_hint;
     DWORD selection_start, selection_end;
     BOOL collapsed, pinned, ready, tags_dirty, save_failed, validating, layout_dirty, tracking;
-    BOOL edit_overflow, scrolling;
+    BOOL edit_overflow, scrolling, external_conflict, external_deleted;
 };
 
 static const SIZE NOTE_SIZES[] = {{240, 180}, {NOTE_WIDTH, NOTE_HEIGHT}, {420, 340}, {540, 440}, {300, 300}};
@@ -118,6 +123,7 @@ static HWND controller;
 static HICON app_icon;
 static Note *notes;
 static Store app_store;
+static Watcher *app_watcher;
 static wchar_t last_note[STORE_ID_CAP], saved_last_note[STORE_ID_CAP];
 static BOOL restoring_notes;
 static UINT taskbar_created;
@@ -145,6 +151,10 @@ static BOOL save_all(void);
 static Note *new_note(void);
 static Note *open_note_at(const wchar_t *id, int color, BOOL restore, const POINT *origin);
 static BOOL reload_all_notes(void);
+static void notify_note_external_conflict(Note *note, BOOL deleted);
+static BOOL reload_note_from_store(Note *note);
+static void update_watcher(void);
+static BOOL save_all_non_conflicted(void);
 
 static void remember_note(const Note *note) {
     if (note->ready && !restoring_notes) wcscpy_s(last_note, STORE_ID_CAP, note->record.id);
@@ -163,12 +173,12 @@ static void redraw_bar(Note *note) {
 
 static void mark_dirty(Note *note, unsigned changes) {
     note->dirty |= changes;
-    SetTimer(note->window, SAVE_TIMER, SAVE_DEBOUNCE_MS, NULL);
+    if (!note->external_conflict) SetTimer(note->window, SAVE_TIMER, SAVE_DEBOUNCE_MS, NULL);
 }
 
 static void mark_layout_dirty(Note *note) {
     note->layout_dirty = TRUE;
-    SetTimer(note->window, SAVE_TIMER, SAVE_DEBOUNCE_MS, NULL);
+    if (!note->external_conflict) SetTimer(note->window, SAVE_TIMER, SAVE_DEBOUNCE_MS, NULL);
 }
 
 static void report_error(HWND owner, const wchar_t *message) {
@@ -227,9 +237,18 @@ static BOOL save_note(Note *note) {
     BOOL tags_changed = note->tags_dirty || !note->record.persisted || previous_failure;
     BOOL ok = TRUE;
 
+    if (note->external_conflict) {
+        KillTimer(note->window, SAVE_TIMER);
+        return FALSE;
+    }
+
     if (!note_has_content(note)) {
         if (note->record.persisted) {
             ok = store_remove_note(&app_store, note->record.id);
+            if (!ok && app_store.last_save_conflict) {
+                notify_note_external_conflict(note, FALSE);
+                return FALSE;
+            }
             if (ok) {
                 note->record.persisted = FALSE;
                 note->record.calendar_date = 0;
@@ -251,6 +270,13 @@ static BOOL save_note(Note *note) {
             } else {
                 ok = store_save_note(&app_store, &note->record, md, md_len);
                 free(md);
+            }
+            if (!ok && app_store.last_save_conflict) {
+                wchar_t cur_path[PATH_CAP];
+                BOOL deleted = store_record_path(&app_store, &note->record, cur_path)
+                    ? (GetFileAttributesW(cur_path) == INVALID_FILE_ATTRIBUTES) : FALSE;
+                notify_note_external_conflict(note, deleted);
+                return FALSE;
             }
             if (ok) {
                 note->dirty = 0;
@@ -351,32 +377,37 @@ static BOOL set_editor_ink(Note *note, COLORREF ink) {
     return ok;
 }
 
-static BOOL recolor_note(Note *note, int palette, int color) {
-    COLORREF paper, ink;
-    HBRUSH brush;
-    HPEN pen;
-    if (palette < 0 || palette >= PALETTE_COUNT || color < 0 || color >= PALETTE_SIZES[palette]) return FALSE;
-    if (note->record.palette == palette && note->record.color == color) return save_note(note);
-    paper = PALETTES[palette][color];
-    ink = palette_ink(palette, color);
-    brush = CreateSolidBrush(paper);
-    pen = CreatePen(PS_SOLID, max(1, scaled(note, 1)), palette_bar_ink(palette, color));
+static BOOL apply_note_theme(Note *note) {
+    COLORREF paper = note_color(note);
+    COLORREF ink = ink_color(note);
+    HBRUSH brush = CreateSolidBrush(paper);
+    HPEN pen = CreatePen(PS_SOLID, max(1, scaled(note, 1)),
+                         palette_bar_ink(note->record.palette, note->record.color));
     if (!brush || !pen) {
         if (brush) DeleteObject(brush);
         if (pen) DeleteObject(pen);
         return FALSE;
     }
-    if (ink != ink_color(note)) {
-        if (!set_editor_ink(note, ink)) { DeleteObject(brush); DeleteObject(pen); return FALSE; }
+    if (!set_editor_ink(note, ink)) {
+        DeleteObject(brush);
+        DeleteObject(pen);
+        return FALSE;
     }
-    DeleteObject(note->brush);
-    DeleteObject(note->pen);
+    if (note->brush) DeleteObject(note->brush);
+    if (note->pen) DeleteObject(note->pen);
     note->brush = brush;
     note->pen = pen;
-    note->record.palette = palette;
-    note->record.color = color;
     SendMessageW(note->edit, EM_SETBKGNDCOLOR, 0, paper);
     InvalidateRect(note->window, NULL, FALSE);
+    return TRUE;
+}
+
+static BOOL recolor_note(Note *note, int palette, int color) {
+    if (palette < 0 || palette >= PALETTE_COUNT || color < 0 || color >= PALETTE_SIZES[palette]) return FALSE;
+    if (note->record.palette == palette && note->record.color == color) return save_note(note);
+    note->record.palette = palette;
+    note->record.color = color;
+    if (!apply_note_theme(note)) return FALSE;
     mark_dirty(note, DIRTY_TEXT);
     return save_note(note);
 }
@@ -470,6 +501,7 @@ static void show_note_palette(Note *note, POINT point) {
 
 static void update_style(Note *note) {
     HFONT old_font = note->font;
+    HFONT old_ui_font = note->ui_font;
     HPEN old_pen = note->pen;
     int previous_dpi = note->dpi;
     note->dpi = (int)GetDpiForWindow(note->window);
@@ -479,6 +511,15 @@ static void update_style(Note *note) {
     note->font = CreateFontW(-MulDiv(11, note->dpi, 72), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                              CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+    note->ui_font = CreateFontW(-MulDiv(85, note->dpi, 720), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    if (note->conflict_primary && note->ui_font) {
+        SendMessageW(note->conflict_primary, WM_SETFONT, (WPARAM)note->ui_font, TRUE);
+    }
+    if (note->conflict_secondary && note->ui_font) {
+        SendMessageW(note->conflict_secondary, WM_SETFONT, (WPARAM)note->ui_font, TRUE);
+    }
     if (!note->ready) {
         CHARFORMAT2W cf;
         md_richedit_fill_charformat(&cf, MD_BLOCK_PARAGRAPH, MD_STYLE_NONE, ink_color(note));
@@ -487,6 +528,7 @@ static void update_style(Note *note) {
     SendMessageW(note->edit, EM_SETBKGNDCOLOR, 0, note_color(note));
     note->pen = CreatePen(PS_SOLID, max(1, scaled(note, 1)), palette_bar_ink(note->record.palette, note->record.color));
     if (old_font) DeleteObject(old_font);
+    if (old_ui_font) DeleteObject(old_ui_font);
     if (old_pen) DeleteObject(old_pen);
 }
 
@@ -532,10 +574,34 @@ static void update_tooltips(Note *note) {
     SendMessageW(note->tip_ctrl, TTM_NEWTOOLRECTW, 0, (LPARAM)&tip);
 }
 
+static int conflict_bar_height(const Note *note) {
+    if (!note->external_conflict || note->collapsed) return 0;
+    if (note->height <= bar_height(note) + scaled(note, 28) + scaled(note, 24)) return 0;
+    return scaled(note, 28);
+}
+
 static void layout(Note *note) {
     int padding = scaled(note, 10), bar = bar_height(note);
-    MoveWindow(note->edit, padding, bar + scaled(note, 6), note->width - padding * 2,
-               note->height - bar - scaled(note, 16), TRUE);
+    int cbh = conflict_bar_height(note);
+    if (note->conflict_primary && note->conflict_secondary) {
+        if (cbh > 0) {
+            int sec_w = scaled(note, 54), pri_w = scaled(note, 58);
+            int gap = scaled(note, 4), rpad = scaled(note, 6);
+            int bh = scaled(note, 20);
+            int by = bar + (cbh - bh) / 2;
+            int sec_x = max(1, note->width - 1 - rpad - sec_w);
+            int pri_x = max(1, sec_x - gap - pri_w);
+            MoveWindow(note->conflict_primary, pri_x, by, pri_w, bh, TRUE);
+            MoveWindow(note->conflict_secondary, sec_x, by, sec_w, bh, TRUE);
+            ShowWindow(note->conflict_primary, SW_SHOW);
+            ShowWindow(note->conflict_secondary, SW_SHOW);
+        } else {
+            ShowWindow(note->conflict_primary, SW_HIDE);
+            ShowWindow(note->conflict_secondary, SW_HIDE);
+        }
+    }
+    MoveWindow(note->edit, padding, bar + cbh + scaled(note, 6), note->width - padding * 2,
+               max(10, note->height - bar - cbh - scaled(note, 16)), TRUE);
     ShowWindow(note->edit, note->collapsed ? SW_HIDE : SW_SHOW);
     update_tooltips(note);
     InvalidateRect(note->window, NULL, FALSE);
@@ -647,18 +713,25 @@ static void paint_note(Note *note) {
     RECT rect, bar_rect, button;
     HDC dc = BeginPaint(note->window, &ps);
     COLORREF color = note_color(note);
-    COLORREF bar_ink = note->save_failed ? RGB(0, 0, 0) : palette_bar_ink(note->record.palette, note->record.color);
+    BOOL conflict_header = note->external_conflict && note->collapsed;
+    COLORREF bar_bg = conflict_header ? CONFLICT_BAR_COLOR
+                      : (note->save_failed ? RGB(235, 161, 151) : palette_bar(color));
+    COLORREF bar_ink = (conflict_header || note->save_failed)
+                       ? RGB(0, 0, 0) : palette_bar_ink(note->record.palette, note->record.color);
     HBRUSH dc_brush = (HBRUSH)GetStockObject(DC_BRUSH);
     HGDIOBJ old_pen = SelectObject(dc, note->pen);
     int bar = bar_height(note);
-    const wchar_t *cap = note_caption(note);
+    int cbh = conflict_bar_height(note);
+    const wchar_t *cap = conflict_header
+        ? (note->external_deleted ? L"Removed externally" : L"Changed externally")
+        : note_caption(note);
 
     GetClientRect(note->window, &rect);
     FillRect(dc, &rect, note->brush);
 
     bar_rect = rect;
     bar_rect.bottom = bar;
-    SetDCBrushColor(dc, note->save_failed ? RGB(235, 161, 151) : palette_bar(color));
+    SetDCBrushColor(dc, bar_bg);
     FillRect(dc, &bar_rect, dc_brush);
 
     if (cap) {
@@ -689,7 +762,7 @@ static void paint_note(Note *note) {
                 SetDCBrushColor(dc, b == BTN_CLOSE ? RGB(235, 161, 151) : color);
                 FillRect(dc, &button, dc_brush);
             }
-            SelectObject(dc, (note->save_failed || (note->hover == b && b == BTN_CLOSE))
+            SelectObject(dc, (conflict_header || note->save_failed || (note->hover == b && b == BTN_CLOSE))
                              ? GetStockObject(BLACK_PEN) : note->pen);
             if (b == BTN_HELP) {
                 HGDIOBJ old_font = SelectObject(dc, note->font);
@@ -713,6 +786,24 @@ static void paint_note(Note *note) {
                 MoveToEx(dc, cx + s, cy - s, NULL); LineTo(dc, cx - s - 1, cy + s + 1);
             }
         }
+    }
+
+    if (cbh > 0) {
+        RECT cb = {1, bar, rect.right - 1, bar + cbh};
+        RECT cdiv = {1, bar + cbh - 1, rect.right - 1, bar + cbh};
+        int sec_w = scaled(note, 54), pri_w = scaled(note, 58), gap = scaled(note, 4), rpad = scaled(note, 6);
+        int text_r = max(scaled(note, 28), rect.right - 1 - rpad - sec_w - gap - pri_w - scaled(note, 6));
+        RECT clabel = {scaled(note, 8), bar, text_r, bar + cbh - 1};
+        const wchar_t *cmsg = note->external_deleted ? L"Removed externally" : L"Changed externally";
+        HFONT fnt = note->ui_font ? note->ui_font : note->font;
+        HGDIOBJ old_f = SelectObject(dc, fnt);
+        SetDCBrushColor(dc, CONFLICT_BAR_COLOR);
+        FillRect(dc, &cb, dc_brush);
+        FillRect(dc, &cdiv, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(0, 0, 0));
+        DrawTextW(dc, cmsg, -1, &clabel, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        SelectObject(dc, old_f);
     }
 
     {
@@ -1304,7 +1395,7 @@ static LRESULT CALLBACK edit_proc(HWND window, UINT message, WPARAM wparam, LPAR
         return 0;
     }
     if (message == WM_CHAR && note->ready && (wparam == L'\r' || wparam == L'\n' || wparam == L'\b')) return 0;
-    if (message == WM_KILLFOCUS && note->ready) save_note(note);
+    if (message == WM_KILLFOCUS && note->ready && !note->external_conflict) save_note(note);
     if (message == WM_KEYDOWN && note->ready && note->scrolling && wparam >= VK_PRIOR && wparam <= VK_DOWN) {
         LRESULT result = CallWindowProcW(note->edit_proc, window, message, wparam, lparam);
         SendMessageW(window, EM_SCROLLCARET, 0, 0);
@@ -1813,6 +1904,122 @@ static void show_note_menu(Note *note, POINT point) {
     PostMessageW(owner, WM_NULL, 0, 0);
 }
 
+static void notify_note_external_conflict(Note *note, BOOL deleted) {
+    KillTimer(note->window, SAVE_TIMER);
+    note->external_conflict = TRUE;
+    note->external_deleted = deleted;
+    if (note->conflict_primary && note->conflict_secondary) {
+        SetWindowTextW(note->conflict_primary, deleted ? L"Keep" : L"Reload");
+        SetWindowTextW(note->conflict_secondary, deleted ? L"Close" : L"Keep");
+    }
+    layout(note);
+    InvalidateRect(note->window, NULL, TRUE);
+}
+
+static BOOL reload_note_from_store(Note *note) {
+    char *body = NULL;
+    size_t body_len = 0;
+    CHARRANGE sel = {0, 0};
+    POINT scroll_pos = {0, 0};
+    GETTEXTLENGTHEX gtl = {GTL_PRECISE | GTL_NUMCHARS, 1200};
+    LONG total_len;
+    BOOL ok;
+
+    if (!store_reload_note(&app_store, &note->record, &body, &body_len)) return FALSE;
+
+    SendMessageW(note->edit, EM_EXGETSEL, 0, (LPARAM)&sel);
+    SendMessageW(note->edit, EM_GETSCROLLPOS, 0, (LPARAM)&scroll_pos);
+
+    note->ready = FALSE;
+    KillTimer(note->window, SAVE_TIMER);
+    note->validating = TRUE;
+    ok = md_richedit_load(note->edit, note->document, body, body_len, ink_color(note));
+    note->validating = FALSE;
+    free(body);
+    if (!ok) {
+        note->ready = TRUE;
+        return FALSE;
+    }
+    SendMessageW(note->edit, EM_EMPTYUNDOBUFFER, 0, 0);
+    remember_text(note);
+    apply_note_theme(note);
+
+    if (!accepts_text(note) && !note->scrolling) {
+        apply_scrolling(note, TRUE);
+    }
+
+    total_len = (LONG)SendMessageW(note->edit, EM_GETTEXTLENGTHEX, (WPARAM)&gtl, 0);
+    sel.cpMin = min(sel.cpMin, total_len);
+    sel.cpMax = sel.cpMin;
+    SendMessageW(note->edit, EM_EXSETSEL, 0, (LPARAM)&sel);
+    if (note->scrolling) {
+        SendMessageW(note->edit, EM_SETSCROLLPOS, 0, (LPARAM)&scroll_pos);
+    }
+
+    note->dirty = 0;
+    note->tags_dirty = FALSE;
+    note->layout_dirty = FALSE;
+    note->save_failed = FALSE;
+    note->external_conflict = FALSE;
+    note->external_deleted = FALSE;
+    note->ready = TRUE;
+
+    layout(note);
+    InvalidateRect(note->window, NULL, TRUE);
+    return TRUE;
+}
+
+static BOOL resolve_conflict_reload(Note *note) {
+    if (!reload_note_from_store(note)) {
+        report_error(note->window, L"The note could not be reloaded from disk.");
+        return FALSE;
+    }
+    archive_changed(note->record.id, TRUE, ARCHIVE_TAGS_CHANGED);
+    return TRUE;
+}
+
+static BOOL resolve_conflict_keep(Note *note) {
+    char *md = NULL;
+    size_t md_len = 0;
+    BOOL ok;
+    KillTimer(note->window, SAVE_TIMER);
+    if (!md_richedit_serialize(note->edit, note->document, &md, &md_len)) {
+        note->save_failed = TRUE;
+        redraw_bar(note);
+        report_error(note->window, L"Could not serialize note text.");
+        return FALSE;
+    }
+    ok = store_force_save_note(&app_store, &note->record, md, md_len);
+    free(md);
+    note->save_failed = !ok;
+    if (!ok) {
+        redraw_bar(note);
+        report_error(note->window, L"Could not save note to disk.");
+        return FALSE;
+    }
+    note->dirty = 0;
+    note->tags_dirty = FALSE;
+    note->external_conflict = FALSE;
+    note->external_deleted = FALSE;
+    save_layout(note, TRUE);
+    layout(note);
+    InvalidateRect(note->window, NULL, TRUE);
+    archive_changed(note->record.id, note->record.persisted, ARCHIVE_TAGS_CHANGED);
+    return TRUE;
+}
+
+static void resolve_conflict_close(Note *note) {
+    KillTimer(note->window, SAVE_TIMER);
+    note->dirty = 0;
+    note->tags_dirty = FALSE;
+    note->layout_dirty = FALSE;
+    note->external_conflict = FALSE;
+    note->external_deleted = FALSE;
+    store_discard_deleted_record(&app_store, note->record.id);
+    archive_changed(note->record.id, FALSE, ARCHIVE_TAGS_CHANGED);
+    destroy_note(note);
+}
+
 static LRESULT CALLBACK note_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     Note *note = (Note *)GetWindowLongPtrW(window, GWLP_USERDATA);
     if (message == WM_NCCREATE) {
@@ -1883,6 +2090,12 @@ static LRESULT CALLBACK note_proc(HWND window, UINT message, WPARAM wparam, LPAR
             }
         }
         note->shortcuts_hint = shortcuts_hint_create(window);
+        note->conflict_primary = CreateWindowExW(0, L"BUTTON", L"Reload",
+            WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+            0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_CONFLICT_PRIMARY, instance, NULL);
+        note->conflict_secondary = CreateWindowExW(0, L"BUTTON", L"Keep",
+            WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+            0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_CONFLICT_SECONDARY, instance, NULL);
         update_style(note);
         return 0;
     }
@@ -1962,6 +2175,17 @@ static LRESULT CALLBACK note_proc(HWND window, UINT message, WPARAM wparam, LPAR
         return 0;
     }
     case WM_COMMAND:
+        if (lparam && (LOWORD(wparam) == IDC_CONFLICT_PRIMARY || LOWORD(wparam) == IDC_CONFLICT_SECONDARY) &&
+            HIWORD(wparam) == BN_CLICKED) {
+            if (LOWORD(wparam) == IDC_CONFLICT_PRIMARY) {
+                if (note->external_deleted) resolve_conflict_keep(note);
+                else resolve_conflict_reload(note);
+            } else {
+                if (note->external_deleted) resolve_conflict_close(note);
+                else resolve_conflict_keep(note);
+            }
+            return 0;
+        }
         if (!lparam) { note_command(note, LOWORD(wparam)); return 0; }
         if (HIWORD(wparam) == EN_CHANGE && note->ready && !note->validating) {
             BOOL fits = accepts_text(note);
@@ -2112,6 +2336,10 @@ static LRESULT CALLBACK note_proc(HWND window, UINT message, WPARAM wparam, LPAR
         if (!note->collapsed) SetFocus(note->edit);
         return 0;
     case WM_CLOSE:
+        if (note->external_conflict) {
+            report_error(window, L"This note changed outside Jotilla. Use Reload, Keep, or Close in the note banner to resolve the conflict.");
+            return 0;
+        }
         if (!save_note(note) || (note->record.persisted && !save_layout(note, FALSE))) {
             report_error(window, L"This note could not be saved. Check that the notes folder is writable.\nThe note will stay open.");
             return 0;
@@ -2129,6 +2357,7 @@ static LRESULT CALLBACK note_proc(HWND window, UINT message, WPARAM wparam, LPAR
         shortcuts_hint_destroy(note->shortcuts_hint);
         if (note->brush) DeleteObject(note->brush);
         if (note->font) DeleteObject(note->font);
+        if (note->ui_font) DeleteObject(note->ui_font);
         if (note->pen) DeleteObject(note->pen);
         if (note->document) note->document->lpVtbl->Release(note->document);
         free(note->accepted_text);
@@ -2222,7 +2451,7 @@ static Note *open_note_at(const wchar_t *id, int color, BOOL restore, const POIN
         if (!load_note_content(note)) { destroy_note(note); return NULL; }
         note->record.persisted = TRUE;
         /* Color may have been updated while reading frontmatter */
-        recolor_note(note, note->record.palette, note->record.color);
+        apply_note_theme(note);
         note->dirty = 0;
     } else {
         note->accepted_text = (wchar_t *)calloc(1, sizeof(wchar_t));
@@ -2317,10 +2546,14 @@ static BOOL reload_all_notes(void) {
         n->record.route_origin = rec->route_origin;
         wcscpy_s(n->record.route_tag, TAG_NAME_CAP, rec->route_tag);
         load_note_content(n);
-        recolor_note(n, n->record.palette, n->record.color);
+        apply_note_theme(n);
         n->dirty = 0;
+        n->external_conflict = FALSE;
+        n->external_deleted = FALSE;
+        layout(n);
         redraw_bar(n);
     }
+    update_watcher();
     archive_refresh_all();
     settings_refresh();
     return TRUE;
@@ -2328,6 +2561,7 @@ static BOOL reload_all_notes(void) {
 
 static void on_routes_changed_cb(void) {
     rebind_open_notes_from_store();
+    update_watcher();
     archive_refresh_all();
 }
 
@@ -2335,6 +2569,7 @@ static void on_sync_root_changed_cb(BOOL detected_routes) {
     (void)detected_routes;
     archive_close();
     while (notes) destroy_note(notes);
+    update_watcher();
     restore_notes();
     browse_notes();
 }
@@ -2354,6 +2589,16 @@ static void tray(BOOL add) {
     data.hIcon = app_icon ? app_icon : LoadIconW(NULL, IDI_APPLICATION);
     wcscpy_s(data.szTip, 128, L"Jotilla - last note; double-click for explorer; Ctrl+Alt++ for new note");
     Shell_NotifyIconW(add ? NIM_ADD : NIM_DELETE, &data);
+}
+
+static BOOL save_all_non_conflicted(void) {
+    Note *note;
+    BOOL ok = TRUE;
+    for (note = notes; note; note = note->next) {
+        if (note->external_conflict) continue;
+        if (!save_note(note)) ok = FALSE;
+    }
+    return ok;
 }
 
 static BOOL save_all(void) {
@@ -2419,11 +2664,94 @@ static BOOL delete_archived_note(const wchar_t *id) {
 
 static HWND browse_notes(void) {
     static const ArchiveActions actions = {
-        save_all, reload_all_notes, open_archived_note, delete_archived_note, show_settings
+        save_all_non_conflicted, reload_all_notes, open_archived_note, delete_archived_note, show_settings
     };
     HWND browser = archive_show(controller, &app_store, &actions);
     if (!browser) report_error(controller, L"The notes archive could not be opened.");
     return browser;
+}
+
+static BOOL is_record_dirty_cb(const wchar_t *id, void *ctx) {
+    Note *n;
+    (void)ctx;
+    n = find_note(id);
+    return n ? (n->dirty != 0 || n->tags_dirty || n->external_conflict) : FALSE;
+}
+
+static void update_watcher(void) {
+    const wchar_t **dirs;
+    size_t cap, count = 0, i;
+    wchar_t routes_dir[PATH_CAP] = L"";
+    if (!app_watcher) return;
+    cap = app_store.folder_count + 1;
+    dirs = (const wchar_t **)calloc(cap, sizeof(const wchar_t *));
+    if (!dirs) return;
+    for (i = 0; i < app_store.folder_count; ++i) {
+        if (app_store.folders[i].dir[0]) dirs[count++] = app_store.folders[i].dir;
+    }
+    if (app_store.has_sync_root && app_store.routes_path[0]) {
+        const wchar_t *slash = wcsrchr(app_store.routes_path, L'\\');
+        if (slash && slash > app_store.routes_path) {
+            size_t plen = (size_t)(slash - app_store.routes_path);
+            if (plen < PATH_CAP) {
+                wmemcpy(routes_dir, app_store.routes_path, plen);
+                routes_dir[plen] = L'\0';
+                dirs[count++] = routes_dir;
+            }
+        }
+    }
+    watcher_watch_directories(app_watcher, dirs, count);
+    free((void *)dirs);
+}
+
+static void handle_external_file_changes(void) {
+    WatcherBatch *batch;
+    StoreExternalChanges changes = {0};
+    BOOL ok;
+    size_t i;
+    if (!app_watcher) return;
+    batch = watcher_take_batch(app_watcher);
+    if (!batch) return;
+
+    ok = store_reconcile_external(&app_store,
+                                  batch->full_rescan ? NULL : (const wchar_t *const *)batch->paths,
+                                  batch->full_rescan ? 0 : batch->path_count,
+                                  is_record_dirty_cb, NULL, &changes);
+    watcher_batch_free(batch);
+    if (!ok || !store_external_changes_any(&changes)) {
+        store_external_changes_free(&changes);
+        return;
+    }
+
+    if (changes.routes_changed) {
+        rebind_open_notes_from_store();
+        update_watcher();
+        settings_refresh();
+    }
+
+    for (i = 0; i < changes.updated_count; ++i) {
+        Note *n = find_note(changes.updated_ids[i]);
+        if (n && !n->dirty && !n->tags_dirty && !n->external_conflict) {
+            reload_note_from_store(n);
+        }
+    }
+
+    for (i = 0; i < changes.removed_count; ++i) {
+        Note *n = find_note(changes.removed_ids[i]);
+        if (n && !n->dirty && !n->tags_dirty) {
+            destroy_note(n);
+        }
+    }
+
+    for (i = 0; i < changes.conflict_count; ++i) {
+        Note *n = find_note(changes.conflicts[i].id);
+        if (n) {
+            notify_note_external_conflict(n, changes.conflicts[i].deleted);
+        }
+    }
+
+    store_external_changes_free(&changes);
+    archive_refresh_all();
 }
 
 static void recall_note(void) {
@@ -2523,10 +2851,17 @@ static LRESULT CALLBACK controller_proc(HWND window, UINT message, WPARAM wparam
             recall_note();
         }
         return 0;
+    case WATCHER_NOTIFY_MESSAGE:
+        handle_external_file_changes();
+        return 0;
     case WM_CLOSE:
         if (!save_all()) {
             report_error(NULL, L"Some notes could not be saved. Jotilla will stay open.");
             return 0;
+        }
+        if (app_watcher) {
+            watcher_destroy(app_watcher);
+            app_watcher = NULL;
         }
         settings_close();
         archive_close();
@@ -2538,6 +2873,10 @@ static LRESULT CALLBACK controller_proc(HWND window, UINT message, WPARAM wparam
         end_session(wparam != 0);
         return 0;
     case WM_DESTROY:
+        if (app_watcher) {
+            watcher_destroy(app_watcher);
+            app_watcher = NULL;
+        }
         KillTimer(window, TRAY_CLICK_TIMER);
         tray_click = TRAY_IDLE;
         tray(FALSE);
@@ -2635,6 +2974,8 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
     }
     taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     tray(TRUE);
+    app_watcher = watcher_create(controller, WATCHER_NOTIFY_MESSAGE);
+    update_watcher();
     startup_restore = startup;
     if (!restore_notes()) {
         report_error(NULL, L"Some notes could not be opened. Their original Markdown files are still in the archive.");
@@ -2646,6 +2987,10 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
     while ((result = GetMessageW(&message, NULL, 0, 0)) > 0) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
+    }
+    if (app_watcher) {
+        watcher_destroy(app_watcher);
+        app_watcher = NULL;
     }
     if (app_icon) DestroyIcon(app_icon);
     store_free(&app_store);

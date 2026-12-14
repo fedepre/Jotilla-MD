@@ -120,7 +120,7 @@ typedef struct Archive {
 static HWND archive_window;
 
 static void schedule_search(Archive *archive);
-static BOOL refresh_archive(Archive *archive, BOOL reload_disk);
+static BOOL refresh_archive(Archive *archive, BOOL save_first, BOOL reload_disk);
 static void open_archive_item(Archive *archive, int row);
 static void set_sidebar_mode(Archive *archive, int mode);
 static void calendar_update(Archive *archive);
@@ -461,7 +461,7 @@ static void rebuild_folders_tree(Archive *archive) {
     InvalidateRect(archive->folder_tree, NULL, TRUE);
 }
 
-static BOOL refresh_archive(Archive *archive, BOOL reload_disk) {
+static BOOL refresh_archive(Archive *archive, BOOL save_first, BOOL reload_disk) {
     ArchiveEntry *entries = NULL;
     int count = 0, i;
     HTREEITEM root = TreeView_GetRoot(archive->tree), selected;
@@ -471,7 +471,7 @@ static BOOL refresh_archive(Archive *archive, BOOL reload_disk) {
 
     archive->refresh_pending = FALSE;
     archive->rebuilding = TRUE;
-    if (archive->actions.save && !archive->actions.save()) {
+    if (save_first && archive->actions.save && !archive->actions.save()) {
         archive->rebuilding = FALSE;
         return FALSE;
     }
@@ -876,7 +876,7 @@ static void delete_archive_selection(Archive *archive) {
         int idx = row_entry_index(archive, row);
         if (!archive->actions.remove(archive->entries[idx].id)) ++failures;
     }
-    if (!refresh_archive(archive, FALSE) || failures) {
+    if (!refresh_archive(archive, FALSE, FALSE) || failures) {
         MessageBoxW(archive->window, L"Some notes could not be deleted. Check that their files are writable.",
                     L"Jotilla", MB_OK | MB_ICONERROR);
     }
@@ -988,7 +988,7 @@ static LRESULT CALLBACK archive_input_proc(HWND window, UINT message, WPARAM wpa
             return 0;
         }
         if (wparam == VK_F5) {
-            if (!refresh_archive(archive, TRUE)) {
+            if (!refresh_archive(archive, TRUE, TRUE)) {
                 SetWindowTextW(archive->window, L"Notes archive - Refresh failed. Press F5 to retry.");
             }
             return 0;
@@ -1219,7 +1219,7 @@ static LRESULT CALLBACK archive_proc(HWND window, UINT message, WPARAM wparam, L
         break;
     case WM_KEYDOWN:
         if (wparam == VK_F5) {
-            if (!refresh_archive(archive, TRUE)) SetWindowTextW(window, L"Refresh failed. Press F5 to retry.");
+            if (!refresh_archive(archive, TRUE, TRUE)) SetWindowTextW(window, L"Refresh failed. Press F5 to retry.");
             return 0;
         }
         if (wparam == 'F' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
@@ -1239,7 +1239,7 @@ static LRESULT CALLBACK archive_proc(HWND window, UINT message, WPARAM wparam, L
         else archive_layout(archive);
         return 0;
     case ARCHIVE_REFRESH:
-        if (archive->refresh_pending) refresh_archive(archive, FALSE);
+        if (archive->refresh_pending) refresh_archive(archive, FALSE, FALSE);
         return 0;
     case WM_GETMINMAXINFO: {
         MINMAXINFO *info = (MINMAXINFO *)lparam;
@@ -1346,7 +1346,7 @@ static LRESULT CALLBACK archive_proc(HWND window, UINT message, WPARAM wparam, L
             WORD key = ((NMLVKEYDOWN *)header)->wVKey;
             if (key == VK_RETURN) open_archive_item(archive, ListView_GetNextItem(archive->list, -1, LVNI_FOCUSED));
             if (key == VK_DELETE) delete_archive_selection(archive);
-            if (key == VK_F5 && !refresh_archive(archive, TRUE))
+            if (key == VK_F5 && !refresh_archive(archive, TRUE, TRUE))
                 MessageBoxW(window, L"The archive could not be refreshed.", L"Jotilla", MB_OK | MB_ICONERROR);
             if (key == 'A' && GetKeyState(VK_CONTROL) < 0)
                 ListView_SetItemState(archive->list, -1, LVIS_SELECTED, LVIS_SELECTED);
@@ -1388,7 +1388,7 @@ HWND archive_show(HWND owner, Store *store, const ArchiveActions *actions) {
     int dpi, width, height, x, y;
     if (archive_window && IsWindow(archive_window)) {
         archive = (Archive *)GetWindowLongPtrW(archive_window, GWLP_USERDATA);
-        if (archive && !refresh_archive(archive, FALSE)) return NULL;
+        if (archive && !refresh_archive(archive, TRUE, FALSE)) return NULL;
         ShowWindow(archive_window, IsIconic(archive_window) ? SW_RESTORE : SW_SHOW);
         SetForegroundWindow(archive_window);
         return archive_window;
@@ -1421,7 +1421,7 @@ HWND archive_show(HWND owner, Store *store, const ArchiveActions *actions) {
     archive_window = CreateWindowExW(0, ARCHIVE_CLASS, L"Notes archive",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, width, height, owner, NULL, GetModuleHandleW(NULL), archive);
     if (!archive_window) return NULL;
-    if (!refresh_archive(archive, FALSE)) { archive_close(); return NULL; }
+    if (!refresh_archive(archive, TRUE, FALSE)) { archive_close(); return NULL; }
     ShowWindow(archive_window, SW_SHOWNORMAL);
     SetForegroundWindow(archive_window);
     SetFocus(archive->list);
@@ -1458,7 +1458,7 @@ void archive_date_changed(const wchar_t *id, unsigned date) {
 void archive_refresh_all(void) {
     if (!archive_window || !IsWindow(archive_window)) return;
     Archive *archive = (Archive *)GetWindowLongPtrW(archive_window, GWLP_USERDATA);
-    if (archive && !archive->rebuilding) refresh_archive(archive, FALSE);
+    if (archive && !archive->rebuilding) refresh_archive(archive, FALSE, FALSE);
 }
 
 void archive_close(void) {

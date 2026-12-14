@@ -132,16 +132,23 @@ BOOL store_ensure_dir(const wchar_t *dir) {
 }
 
 BOOL store_read_file(const wchar_t *path, char **out_buf, size_t *out_len, size_t max_bytes) {
-    HANDLE file;
+    HANDLE file = INVALID_HANDLE_VALUE;
     LARGE_INTEGER size;
-    DWORD read = 0;
+    DWORD read = 0, err = ERROR_SUCCESS;
     char *buf;
     BOOL ok;
+    int attempt;
     if (!out_buf || !out_len) return FALSE;
     *out_buf = NULL;
     *out_len = 0;
-    file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                       NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    for (attempt = 0; attempt < 3; ++attempt) {
+        file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file != INVALID_HANDLE_VALUE) break;
+        err = GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_LOCK_VIOLATION) return FALSE;
+        Sleep(15);
+    }
     if (file == INVALID_HANDLE_VALUE) return FALSE;
     if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 || (unsigned long long)size.QuadPart > max_bytes) {
         CloseHandle(file);
@@ -259,6 +266,220 @@ static const wchar_t *path_basename(const wchar_t *path) {
     const wchar_t *s2 = wcsrchr(path, L'/');
     const wchar_t *s = s1 > s2 ? s1 : s2;
     return s && s[1] ? s + 1 : path;
+}
+
+/* --------------------------------------------------------------------------
+ * SHA-256, File Version & Self-Write Tracking Helpers
+ * -------------------------------------------------------------------------- */
+
+#define SHA_ROTR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+
+static void sha256_transform(uint32_t state[8], const unsigned char block[64]) {
+    static const uint32_t k[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+    };
+    uint32_t w[64], a, b, c, d, e, f, g, h;
+    int i;
+    for (i = 0; i < 16; ++i) {
+        w[i] = ((uint32_t)block[i * 4] << 24) | ((uint32_t)block[i * 4 + 1] << 16) |
+               ((uint32_t)block[i * 4 + 2] << 8) | (uint32_t)block[i * 4 + 3];
+    }
+    for (i = 16; i < 64; ++i) {
+        uint32_t s0 = SHA_ROTR(w[i - 15], 7) ^ SHA_ROTR(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = SHA_ROTR(w[i - 2], 17) ^ SHA_ROTR(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    a = state[0]; b = state[1]; c = state[2]; d = state[3];
+    e = state[4]; f = state[5]; g = state[6]; h = state[7];
+    for (i = 0; i < 64; ++i) {
+        uint32_t S1 = SHA_ROTR(e, 6) ^ SHA_ROTR(e, 11) ^ SHA_ROTR(e, 25);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t temp1 = h + S1 + ch + k[i] + w[i];
+        uint32_t S0 = SHA_ROTR(a, 2) ^ SHA_ROTR(a, 13) ^ SHA_ROTR(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t temp2 = S0 + maj;
+        h = g; g = f; f = e; e = d + temp1;
+        d = c; c = b; b = a; a = temp1 + temp2;
+    }
+    state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+    state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+}
+
+void store_sha256(const void *data, size_t len, unsigned char out_hash[32]) {
+    uint32_t state[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+    };
+    const unsigned char *bytes = (const unsigned char *)data;
+    unsigned char buf[64];
+    uint64_t bit_len = (uint64_t)len * 8u;
+    size_t i;
+
+    while (len >= 64) {
+        sha256_transform(state, bytes);
+        bytes += 64;
+        len -= 64;
+    }
+    memset(buf, 0, sizeof(buf));
+    if (len > 0 && bytes) memcpy(buf, bytes, len);
+    buf[len] = 0x80u;
+    if (len >= 56) {
+        sha256_transform(state, buf);
+        memset(buf, 0, sizeof(buf));
+    }
+    for (i = 0; i < 8; ++i) {
+        buf[56 + i] = (unsigned char)((bit_len >> (56 - i * 8)) & 0xFFu);
+    }
+    sha256_transform(state, buf);
+    for (i = 0; i < 8; ++i) {
+        out_hash[i * 4] = (unsigned char)((state[i] >> 24) & 0xFFu);
+        out_hash[i * 4 + 1] = (unsigned char)((state[i] >> 16) & 0xFFu);
+        out_hash[i * 4 + 2] = (unsigned char)((state[i] >> 8) & 0xFFu);
+        out_hash[i * 4 + 3] = (unsigned char)(state[i] & 0xFFu);
+    }
+}
+
+static void file_version_stat(const wchar_t *path, StoreFileVersion *out) {
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    memset(out, 0, sizeof(*out));
+    if (!path || !*path) return;
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fad)) return;
+    if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return;
+    out->exists = TRUE;
+    out->size_high = fad.nFileSizeHigh;
+    out->size_low = fad.nFileSizeLow;
+    out->mtime = fad.ftLastWriteTime;
+    out->ctime = fad.ftCreationTime;
+}
+
+static BOOL file_version_equal(const StoreFileVersion *a, const StoreFileVersion *b) {
+    if (!a->exists && !b->exists) return TRUE;
+    if (a->exists != b->exists) return FALSE;
+    return a->size_high == b->size_high &&
+           a->size_low == b->size_low &&
+           a->mtime.dwLowDateTime == b->mtime.dwLowDateTime &&
+           a->mtime.dwHighDateTime == b->mtime.dwHighDateTime &&
+           a->ctime.dwLowDateTime == b->ctime.dwLowDateTime &&
+           a->ctime.dwHighDateTime == b->ctime.dwHighDateTime;
+}
+
+static void make_path_key(const wchar_t *path, wchar_t out[STORE_PATH_CAP]) {
+    make_folder_key(path, out);
+}
+
+static StoreTrackEntry *track_find(Store *store, const wchar_t *id) {
+    size_t i;
+    if (!store || !id) return NULL;
+    for (i = 0; i < store->tracked_count; ++i) {
+        if (wcscmp(store->tracked[i].id, id) == 0) return &store->tracked[i];
+    }
+    return NULL;
+}
+
+static StoreTrackEntry *track_upsert(Store *store, const wchar_t *id,
+                                     const StoreFileVersion *ver,
+                                     const unsigned char hash[32], BOOL has_hash) {
+    StoreTrackEntry *e = track_find(store, id);
+    if (!e) {
+        if (store->tracked_count == store->tracked_cap) {
+            size_t next = store->tracked_cap ? store->tracked_cap * 2 : 32;
+            StoreTrackEntry *g = (StoreTrackEntry *)realloc(store->tracked, next * sizeof(*g));
+            if (!g) return NULL;
+            store->tracked = g;
+            store->tracked_cap = next;
+        }
+        e = &store->tracked[store->tracked_count++];
+        memset(e, 0, sizeof(*e));
+        wcscpy_s(e->id, STORE_ID_CAP, id);
+    }
+    if (ver) e->version = *ver;
+    if (has_hash && hash) {
+        memcpy(e->hash, hash, 32);
+        e->has_hash = TRUE;
+    } else if (!has_hash) {
+        memset(e->hash, 0, 32);
+        e->has_hash = FALSE;
+    }
+    return e;
+}
+
+static void track_remove(Store *store, const wchar_t *id) {
+    size_t i;
+    if (!store || !id) return;
+    for (i = 0; i < store->tracked_count; ++i) {
+        if (wcscmp(store->tracked[i].id, id) == 0) {
+            if (i + 1 < store->tracked_count) {
+                memmove(&store->tracked[i], &store->tracked[i + 1],
+                        (store->tracked_count - i - 1) * sizeof(StoreTrackEntry));
+            }
+            --store->tracked_count;
+            return;
+        }
+    }
+}
+
+static void self_delete_prune(Store *store) {
+    ULONGLONG now = GetTickCount64();
+    size_t i = 0;
+    while (i < store->self_delete_count) {
+        if (now - store->self_deletes[i].tick_ms > 3000u) {
+            if (i + 1 < store->self_delete_count) {
+                memmove(&store->self_deletes[i], &store->self_deletes[i + 1],
+                        (store->self_delete_count - i - 1) * sizeof(StoreSelfDelete));
+            }
+            --store->self_delete_count;
+        } else {
+            ++i;
+        }
+    }
+}
+
+static void self_delete_add(Store *store, const wchar_t *path) {
+    wchar_t key[STORE_PATH_CAP];
+    size_t i;
+    ULONGLONG now = GetTickCount64();
+    if (!store || !path || !*path) return;
+    make_path_key(path, key);
+    for (i = 0; i < store->self_delete_count; ++i) {
+        if (wcscmp(store->self_deletes[i].path_key, key) == 0) {
+            store->self_deletes[i].tick_ms = now;
+            return;
+        }
+    }
+    if (store->self_delete_count == store->self_delete_cap) {
+        size_t next = store->self_delete_cap ? store->self_delete_cap * 2 : 16;
+        StoreSelfDelete *g = (StoreSelfDelete *)realloc(store->self_deletes, next * sizeof(*g));
+        if (!g) return;
+        store->self_deletes = g;
+        store->self_delete_cap = next;
+    }
+    wcscpy_s(store->self_deletes[store->self_delete_count].path_key, STORE_PATH_CAP, key);
+    store->self_deletes[store->self_delete_count].tick_ms = now;
+    ++store->self_delete_count;
+}
+
+static void self_delete_remove(Store *store, const wchar_t *path) {
+    wchar_t key[STORE_PATH_CAP];
+    size_t i;
+    if (!store || !path || !*path) return;
+    make_path_key(path, key);
+    for (i = 0; i < store->self_delete_count; ++i) {
+        if (wcscmp(store->self_deletes[i].path_key, key) == 0) {
+            if (i + 1 < store->self_delete_count) {
+                memmove(&store->self_deletes[i], &store->self_deletes[i + 1],
+                        (store->self_delete_count - i - 1) * sizeof(StoreSelfDelete));
+            }
+            --store->self_delete_count;
+            return;
+        }
+    }
 }
 
 /* --------------------------------------------------------------------------
@@ -735,6 +956,8 @@ void store_free(Store *store) {
     free(store->folders);
     free(store->configured_routes);
     free_records(store->records, store->record_count);
+    free(store->tracked);
+    free(store->self_deletes);
     memset(store, 0, sizeof(*store));
 }
 
@@ -915,7 +1138,7 @@ static BOOL is_blank_utf8(const char *s, size_t len) {
     return TRUE;
 }
 
-static BOOL write_shared_routes_file(const CfgSharedRoutes *shared, const wchar_t *path) {
+static BOOL write_shared_routes_file(Store *store, const CfgSharedRoutes *shared, const wchar_t *path) {
     char *buf = NULL;
     size_t len = 0;
     BOOL ok;
@@ -924,6 +1147,11 @@ static BOOL write_shared_routes_file(const CfgSharedRoutes *shared, const wchar_
         return FALSE;
     }
     ok = store_write_atomic(path, buf, len);
+    if (ok && store && store->routes_path[0] && _wcsicmp(path, store->routes_path) == 0) {
+        file_version_stat(path, &store->routes_version);
+        store_sha256(buf, len, store->routes_hash);
+        store->has_routes_hash = TRUE;
+    }
     free(buf);
     return ok;
 }
@@ -956,10 +1184,15 @@ BOOL store_reload(Store *store) {
     wchar_t active_dir[STORE_PATH_CAP] = L"";
     wchar_t default_rel[STORE_PATH_CAP] = L"Jotilla/Inbox";
     BOOL has_sync = FALSE;
+    StoreFileVersion routes_ver = {0};
+    unsigned char routes_hash[32] = {0};
+    BOOL has_routes_hash = FALSE;
     StoreFolder *folders = NULL, *routes = NULL;
     size_t fcount = 0, rcount = 0, fi;
     StoreRecord *records = NULL;
     size_t rec_count = 0, rec_cap = 0;
+    StoreTrackEntry *tracked = NULL;
+    size_t tracked_count = 0, tracked_cap = 0;
 
     cfg_local_init(&local_cfg);
     cfg_shared_init(&shared_cfg);
@@ -996,10 +1229,13 @@ BOOL store_reload(Store *store) {
         if (!utf8_to_wide_buf(rp_u8, routes_path, STORE_PATH_CAP)) { free(rp_u8); goto fail; }
         free(rp_u8);
 
-        if (GetFileAttributesW(routes_path) != INVALID_FILE_ATTRIBUTES) {
+        file_version_stat(routes_path, &routes_ver);
+        if (routes_ver.exists) {
             char *rbuf = NULL;
             size_t rlen = 0;
             if (!store_read_file(routes_path, &rbuf, &rlen, MAX_NOTE_BYTES)) goto fail;
+            store_sha256(rbuf, rlen, routes_hash);
+            has_routes_hash = TRUE;
             if (rlen > 0 && cfg_shared_parse(rbuf, rlen, &shared_cfg) != CFG_OK) {
                 free(rbuf);
                 goto fail;
@@ -1049,6 +1285,9 @@ BOOL store_reload(Store *store) {
             size_t data_len = 0;
             MdDoc doc;
             StoreRecord *rec;
+            StoreFileVersion fver;
+            unsigned char fhash[32];
+            StoreTrackEntry *te;
 
             if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
             if (fd.cFileName[0] == L'.') continue;
@@ -1058,12 +1297,14 @@ BOOL store_reload(Store *store) {
             if (swprintf_s(full_path, STORE_PATH_CAP, L"%s\\%s", folder->dir, fd.cFileName) < 0) continue;
 
             wcsncpy_s(stem, STORE_NAME_CAP, fd.cFileName, fn_len - 3);
+            file_version_stat(full_path, &fver);
             if (!store_read_file(full_path, &data, &data_len, MAX_NOTE_BYTES)) continue;
             /* Verify valid UTF-8 before parsing */
             if (data_len > 0 && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, data, (int)data_len, NULL, 0) <= 0) {
                 free(data);
                 continue;
             }
+            store_sha256(data, data_len, fhash);
             if (md_doc_parse(data, data_len, &doc) != MD_OK) {
                 free(data);
                 continue;
@@ -1094,6 +1335,13 @@ BOOL store_reload(Store *store) {
                 if (!g) { md_doc_free(&doc); FindClose(find); goto fail; }
                 records = g; rec_cap = next;
             }
+            if (tracked_count == tracked_cap) {
+                size_t next = tracked_cap ? tracked_cap * 2 : 32;
+                StoreTrackEntry *tg = (StoreTrackEntry *)realloc(tracked, next * sizeof(*tg));
+                if (!tg) { md_doc_free(&doc); FindClose(find); goto fail; }
+                tracked = tg; tracked_cap = next;
+            }
+
             rec = &records[rec_count++];
             memset(rec, 0, sizeof(*rec));
             wcscpy_s(rec->id, STORE_ID_CAP, cand_id);
@@ -1106,6 +1354,13 @@ BOOL store_reload(Store *store) {
             populate_record_from_doc(rec, &doc, fd.cFileName, inferred_w);
             rec->created_day = resolve_created_day(&doc, rec->id, &fd.ftCreationTime);
             md_doc_free(&doc);
+
+            te = &tracked[tracked_count++];
+            memset(te, 0, sizeof(*te));
+            wcscpy_s(te->id, STORE_ID_CAP, cand_id);
+            te->version = fver;
+            memcpy(te->hash, fhash, 32);
+            te->has_hash = TRUE;
         } while (FindNextFileW(find, &fd));
         FindClose(find);
     }
@@ -1117,6 +1372,7 @@ BOOL store_reload(Store *store) {
     free(store->folders);
     free(store->configured_routes);
     free_records(store->records, store->record_count);
+    free(store->tracked);
 
     store->local_cfg = local_cfg;
     store->shared_cfg = shared_cfg;
@@ -1132,6 +1388,15 @@ BOOL store_reload(Store *store) {
     store->records = records;
     store->record_count = rec_count;
     store->record_cap = rec_cap;
+    store->tracked = tracked;
+    store->tracked_count = tracked_count;
+    store->tracked_cap = tracked_cap;
+    store->self_delete_count = 0;
+    store->routes_version = routes_ver;
+    if (has_routes_hash) memcpy(store->routes_hash, routes_hash, 32);
+    else memset(store->routes_hash, 0, 32);
+    store->has_routes_hash = has_routes_hash;
+    store->last_save_conflict = FALSE;
     return TRUE;
 
 fail:
@@ -1140,6 +1405,7 @@ fail:
     free(folders);
     free(routes);
     free_records(records, rec_count);
+    free(tracked);
     return FALSE;
 }
 
@@ -1165,25 +1431,31 @@ const StoreRecord *store_find_const(const Store *store, const wchar_t *id) {
  * Read, Serialize, Save & Delete Notes
  * -------------------------------------------------------------------------- */
 
-BOOL store_read_body(const Store *store, StoreRecord *rec, char **out_body_utf8, size_t *out_len) {
+BOOL store_read_body(Store *store, StoreRecord *rec, char **out_body_utf8, size_t *out_len) {
     wchar_t path[STORE_PATH_CAP], inferred_w[TAG_NAME_CAP] = L"";
     char *data = NULL, *dir_u8 = NULL, *body_copy = NULL;
     size_t data_len = 0;
+    StoreFileVersion fver;
+    unsigned char fhash[32];
     MdDoc doc;
     if (!out_body_utf8 || !out_len) return FALSE;
     *out_body_utf8 = NULL;
     *out_len = 0;
     if (!store_record_path(store, rec, path)) return FALSE;
+    file_version_stat(path, &fver);
     if (!store_read_file(path, &data, &data_len, MAX_NOTE_BYTES)) return FALSE;
     if (data_len > 0 && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, data, (int)data_len, NULL, 0) <= 0) {
         free(data);
         return FALSE;
     }
+    store_sha256(data, data_len, fhash);
     if (md_doc_parse(data, data_len, &doc) != MD_OK) {
         free(data);
         return FALSE;
     }
     free(data);
+
+    track_upsert(store, rec->id, &fver, fhash, TRUE);
 
     if (store_utf16_to_utf8(rec->dir[0] ? rec->dir : store->active_dir, &dir_u8, NULL)) {
         const char *inf = cfg_infer_tag_for_folder(&store->local_cfg,
@@ -1330,6 +1602,37 @@ BOOL store_save_note(Store *store, StoreRecord *rec, const char *body_utf8, size
     MdDoc title_doc;
     char now_iso[32];
 
+    store->last_save_conflict = FALSE;
+    if (!store_record_path(store, rec, cur_path)) return FALSE;
+
+    if (rec->persisted) {
+        StoreTrackEntry *tracked = track_find(store, rec->id);
+        if (tracked) {
+            StoreFileVersion disk_ver;
+            file_version_stat(cur_path, &disk_ver);
+            if (!file_version_equal(&disk_ver, &tracked->version)) {
+                BOOL same_content = FALSE;
+                if (tracked->version.exists && disk_ver.exists && tracked->has_hash) {
+                    unsigned long long sz = ((unsigned long long)disk_ver.size_high << 32) | disk_ver.size_low;
+                    if (sz <= MAX_NOTE_BYTES) {
+                        char *disk_buf = NULL;
+                        size_t disk_len = 0;
+                        if (store_read_file(cur_path, &disk_buf, &disk_len, MAX_NOTE_BYTES)) {
+                            unsigned char disk_hash[32];
+                            store_sha256(disk_buf, disk_len, disk_hash);
+                            if (memcmp(disk_hash, tracked->hash, 32) == 0) same_content = TRUE;
+                            free(disk_buf);
+                        }
+                    }
+                }
+                if (!same_content) {
+                    store->last_save_conflict = TRUE;
+                    return FALSE;
+                }
+            }
+        }
+    }
+
     /* Blank note: delete if previously persisted, otherwise no-op */
     {
         BOOL title_blank = TRUE;
@@ -1345,8 +1648,6 @@ BOOL store_save_note(Store *store, StoreRecord *rec, const char *body_utf8, size
             return TRUE;
         }
     }
-
-    if (!store_record_path(store, rec, cur_path)) return FALSE;
 
     /* Derive title from frontmatter title or first # H1 */
     md_doc_init(&title_doc);
@@ -1444,11 +1745,21 @@ BOOL store_save_note(Store *store, StoreRecord *rec, const char *body_utf8, size
         }
         if (!is_new && _wcsicmp(cur_path, target_path) != 0 &&
             GetFileAttributesW(cur_path) != INVALID_FILE_ATTRIBUTES) {
+            self_delete_add(store, cur_path);
             if (!DeleteFileW(cur_path)) {
+                self_delete_remove(store, cur_path);
                 DeleteFileW(target_path);
                 free(md_buf); free(derived_w); return FALSE;
             }
         }
+    }
+    {
+        StoreFileVersion new_ver;
+        unsigned char new_hash[32];
+        file_version_stat(target_path, &new_ver);
+        store_sha256(md_buf, md_len, new_hash);
+        track_upsert(store, rec->id, &new_ver, new_hash, TRUE);
+        self_delete_remove(store, target_path);
     }
     free(md_buf);
 
@@ -1473,8 +1784,12 @@ BOOL store_remove_note(Store *store, const wchar_t *id) {
     StoreRecord *rec = store_find(store, id);
     if (!rec) return TRUE;
     if (store_record_path(store, rec, path) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+        self_delete_add(store, path);
         if (store->testing) {
-            if (!DeleteFileW(path) && GetLastError() != ERROR_FILE_NOT_FOUND) return FALSE;
+            if (!DeleteFileW(path) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+                self_delete_remove(store, path);
+                return FALSE;
+            }
         } else {
             wchar_t zz[STORE_PATH_CAP + 2];
             SHFILEOPSTRUCTW op = {0};
@@ -1486,7 +1801,10 @@ BOOL store_remove_note(Store *store, const wchar_t *id) {
             op.pFrom = zz;
             op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
             if (SHFileOperationW(&op) != 0 || op.fAnyOperationsAborted) {
-                if (!DeleteFileW(path) && GetLastError() != ERROR_FILE_NOT_FOUND) return FALSE;
+                if (!DeleteFileW(path) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+                    self_delete_remove(store, path);
+                    return FALSE;
+                }
             }
         }
     }
@@ -1501,8 +1819,95 @@ BOOL store_remove_note(Store *store, const wchar_t *id) {
             break;
         }
     }
+    track_remove(store, id);
     store_remove_window_state(store, id);
     store_save_local_config(store);
+    return TRUE;
+}
+
+BOOL store_discard_deleted_record(Store *store, const wchar_t *id) {
+    size_t i;
+    StoreRecord *rec = store_find(store, id);
+    if (rec) {
+        for (i = 0; i < store->record_count; ++i) {
+            if (&store->records[i] == rec) {
+                store_record_free_fields(rec);
+                if (i + 1 < store->record_count) {
+                    memmove(&store->records[i], &store->records[i + 1],
+                            (store->record_count - i - 1) * sizeof(StoreRecord));
+                }
+                --store->record_count;
+                break;
+            }
+        }
+    }
+    track_remove(store, id);
+    store_remove_window_state(store, id);
+    return store_save_local_config(store);
+}
+
+BOOL store_reload_note(Store *store, StoreRecord *rec, char **out_body_utf8, size_t *out_len) {
+    StoreTrackEntry *tracked;
+    if (!store || !rec || !out_body_utf8 || !out_len) return FALSE;
+    tracked = track_find(store, rec->id);
+    if (tracked && tracked->has_pending_reloc) {
+        wcscpy_s(rec->dir, STORE_PATH_CAP, tracked->reloc_dir);
+        wcscpy_s(rec->filename, STORE_NAME_CAP, tracked->reloc_filename);
+        wcscpy_s(rec->folder_key, STORE_PATH_CAP, tracked->reloc_folder_key);
+        rec->route_origin = tracked->reloc_origin;
+        wcscpy_s(rec->route_tag, TAG_NAME_CAP, tracked->reloc_tag);
+        tracked->has_pending_reloc = FALSE;
+    } else {
+        const StoreRecord *sr = store_find_const(store, rec->id);
+        if (sr) {
+            wcscpy_s(rec->dir, STORE_PATH_CAP, sr->dir);
+            wcscpy_s(rec->filename, STORE_NAME_CAP, sr->filename);
+            wcscpy_s(rec->folder_key, STORE_PATH_CAP, sr->folder_key);
+            rec->route_origin = sr->route_origin;
+            wcscpy_s(rec->route_tag, TAG_NAME_CAP, sr->route_tag);
+        }
+    }
+    if (!store_read_body(store, rec, out_body_utf8, out_len)) return FALSE;
+    rec->persisted = TRUE;
+    ++rec->revision;
+    upsert_store_record(store, rec);
+    return TRUE;
+}
+
+BOOL store_force_save_note(Store *store, StoreRecord *rec, const char *body_utf8, size_t body_len) {
+    wchar_t cur_path[STORE_PATH_CAP], reloc_path[STORE_PATH_CAP] = L"";
+    BOOL has_reloc = FALSE;
+    StoreTrackEntry *tracked;
+    StoreFileVersion cur_ver;
+    if (!store || !rec) return FALSE;
+    tracked = track_find(store, rec->id);
+    if (tracked && tracked->has_pending_reloc &&
+        tracked->reloc_dir[0] && tracked->reloc_filename[0]) {
+        if (swprintf_s(reloc_path, STORE_PATH_CAP, L"%s\\%s", tracked->reloc_dir, tracked->reloc_filename) >= 0) {
+            has_reloc = TRUE;
+        }
+    }
+    if (!store_record_path(store, rec, cur_path)) return FALSE;
+    file_version_stat(cur_path, &cur_ver);
+    if (!tracked) {
+        track_upsert(store, rec->id, &cur_ver, NULL, FALSE);
+    } else {
+        tracked->version = cur_ver;
+        tracked->has_hash = FALSE;
+    }
+    if (!store_save_note(store, rec, body_utf8, body_len)) return FALSE;
+
+    tracked = track_find(store, rec->id);
+    if (tracked) tracked->has_pending_reloc = FALSE;
+    if (has_reloc) {
+        wchar_t final_path[STORE_PATH_CAP];
+        if (store_record_path(store, rec, final_path) &&
+            _wcsicmp(reloc_path, final_path) != 0 &&
+            GetFileAttributesW(reloc_path) != INVALID_FILE_ATTRIBUTES) {
+            self_delete_add(store, reloc_path);
+            DeleteFileW(reloc_path);
+        }
+    }
     return TRUE;
 }
 
@@ -1654,7 +2059,7 @@ BOOL store_set_sync_root(Store *store, const wchar_t *sync_root_dir, BOOL *out_d
             CfgSharedRoutes fresh;
             cfg_shared_init(&fresh);
             cfg_shared_set_default(&fresh, DEFAULT_REL_INBOX);
-            if (!write_shared_routes_file(&fresh, routes_w)) {
+            if (!write_shared_routes_file(store, &fresh, routes_w)) {
                 cfg_shared_free(&fresh); free(sr_u8); return FALSE;
             }
             cfg_shared_free(&fresh);
@@ -1732,10 +2137,20 @@ static BOOL relocate_matching_records(Store *store, const wchar_t *norm_tag, uns
         if (!store_write_atomic(target_path, data, data_len)) {
             free(data); return FALSE;
         }
-        free(data);
-        if (!DeleteFileW(cur_path)) {
-            DeleteFileW(target_path);
-            return FALSE;
+        {
+            unsigned char new_hash[32];
+            StoreFileVersion new_ver;
+            store_sha256(data, data_len, new_hash);
+            free(data);
+            self_delete_add(store, cur_path);
+            if (!DeleteFileW(cur_path)) {
+                self_delete_remove(store, cur_path);
+                DeleteFileW(target_path);
+                return FALSE;
+            }
+            file_version_stat(target_path, &new_ver);
+            track_upsert(store, rec->id, &new_ver, new_hash, TRUE);
+            self_delete_remove(store, target_path);
         }
 
         wcscpy_s(rec->dir, STORE_PATH_CAP, dest_dir);
@@ -1785,7 +2200,7 @@ BOOL store_assign_tag_route(Store *store, const wchar_t *tag, const wchar_t *fol
     free(fp_u8);
 
     if (origin == CFG_ORIGIN_SHARED) {
-        if (!store->has_sync_root || !store->routes_path[0] || !write_shared_routes_file(&next_shared, store->routes_path)) {
+        if (!store->has_sync_root || !store->routes_path[0] || !write_shared_routes_file(store, &next_shared, store->routes_path)) {
             cfg_shared_free(&next_shared);
             return FALSE;
         }
@@ -1815,7 +2230,7 @@ BOOL store_remove_tag_route(Store *store, const wchar_t *tag, CfgRouteOrigin ori
         }
         removed = cfg_shared_remove_route(&next_shared, tag_u8);
         free(tag_u8);
-        if (removed && !write_shared_routes_file(&next_shared, store->routes_path)) {
+        if (removed && !write_shared_routes_file(store, &next_shared, store->routes_path)) {
             cfg_shared_free(&next_shared);
             return FALSE;
         }
@@ -1854,4 +2269,665 @@ BOOL store_build_tag_catalog(const Store *store, TagCatalog *catalog) {
     ok = tags_catalog_build(&ts, catalog);
     tags_store_free(&ts);
     return ok;
+}
+
+/* --------------------------------------------------------------------------
+ * External Change Reconciliation (Parity with macOS Store.m)
+ * -------------------------------------------------------------------------- */
+
+typedef struct ReconcilePathList {
+    wchar_t (*keys)[STORE_PATH_CAP];
+    size_t count;
+    size_t cap;
+} ReconcilePathList;
+
+typedef struct DiscoveredFile {
+    wchar_t path[STORE_PATH_CAP];
+    wchar_t filename[STORE_NAME_CAP];
+    wchar_t stem[STORE_NAME_CAP];
+    wchar_t id[STORE_ID_CAP];
+    wchar_t inferred_tag[TAG_NAME_CAP];
+    size_t folder_idx;
+    StoreFileVersion version;
+    unsigned char hash[32];
+    FILETIME ft_creation;
+    char *raw;
+    size_t raw_len;
+    BOOL oversized;
+    BOOL invalid_utf8;
+    BOOL consumed;
+    struct DiscoveredFile *next;
+} DiscoveredFile;
+
+typedef struct ReconcileScratch {
+    wchar_t (*tracked_keys)[STORE_PATH_CAP];
+    BOOL *seen_existing;
+    BOOL *folder_scanned;
+    BOOL *to_remove;
+    ReconcilePathList changed_keys;
+    ReconcilePathList changed_parents;
+    ReconcilePathList scanned_folder_keys;
+    DiscoveredFile *discovered_head;
+    DiscoveredFile *discovered_tail;
+    wchar_t path_buf[STORE_PATH_CAP];
+    wchar_t key_buf[STORE_PATH_CAP];
+    wchar_t pattern_buf[STORE_PATH_CAP];
+    wchar_t inferred_buf[TAG_NAME_CAP];
+} ReconcileScratch;
+
+static BOOL path_list_contains(const ReconcilePathList *list, const wchar_t *key) {
+    size_t i;
+    for (i = 0; i < list->count; ++i) {
+        if (wcscmp(list->keys[i], key) == 0) return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL path_list_add(ReconcilePathList *list, const wchar_t *key) {
+    if (!key || !*key) return TRUE;
+    if (path_list_contains(list, key)) return TRUE;
+    if (list->count == list->cap) {
+        size_t next = list->cap ? list->cap * 2 : 16;
+        wchar_t (*g)[STORE_PATH_CAP] = (wchar_t (*)[STORE_PATH_CAP])realloc(list->keys, next * sizeof(*g));
+        if (!g) return FALSE;
+        list->keys = g;
+        list->cap = next;
+    }
+    wcscpy_s(list->keys[list->count], STORE_PATH_CAP, key);
+    ++list->count;
+    return TRUE;
+}
+
+static BOOL append_id_list(wchar_t (**arr)[STORE_ID_CAP], size_t *count, const wchar_t *id) {
+    wchar_t (*g)[STORE_ID_CAP] = (wchar_t (*)[STORE_ID_CAP])realloc(*arr, (*count + 1) * sizeof(*g));
+    if (!g) return FALSE;
+    *arr = g;
+    wcscpy_s((*arr)[*count], STORE_ID_CAP, id);
+    ++(*count);
+    return TRUE;
+}
+
+static BOOL append_conflict(StoreExternalChanges *changes, const wchar_t *id, BOOL deleted) {
+    size_t i;
+    StoreConflictItem *g;
+    for (i = 0; i < changes->conflict_count; ++i) {
+        if (wcscmp(changes->conflicts[i].id, id) == 0) {
+            if (deleted) changes->conflicts[i].deleted = TRUE;
+            return TRUE;
+        }
+    }
+    g = (StoreConflictItem *)realloc(changes->conflicts, (changes->conflict_count + 1) * sizeof(*g));
+    if (!g) return FALSE;
+    changes->conflicts = g;
+    wcscpy_s(changes->conflicts[changes->conflict_count].id, STORE_ID_CAP, id);
+    changes->conflicts[changes->conflict_count].deleted = deleted;
+    ++changes->conflict_count;
+    return TRUE;
+}
+
+static BOOL append_discovered(ReconcileScratch *sc, DiscoveredFile *item) {
+    item->next = NULL;
+    if (sc->discovered_tail) {
+        sc->discovered_tail->next = item;
+    } else {
+        sc->discovered_head = item;
+    }
+    sc->discovered_tail = item;
+    return TRUE;
+}
+
+static void free_reconcile_scratch(ReconcileScratch *sc) {
+    DiscoveredFile *df;
+    if (!sc) return;
+    free(sc->tracked_keys);
+    free(sc->seen_existing);
+    free(sc->folder_scanned);
+    free(sc->to_remove);
+    free(sc->changed_keys.keys);
+    free(sc->changed_parents.keys);
+    free(sc->scanned_folder_keys.keys);
+    df = sc->discovered_head;
+    while (df) {
+        DiscoveredFile *next = df->next;
+        free(df->raw);
+        free(df);
+        df = next;
+    }
+    free(sc);
+}
+
+void store_external_changes_free(StoreExternalChanges *changes) {
+    if (!changes) return;
+    free(changes->added_ids);
+    free(changes->updated_ids);
+    free(changes->removed_ids);
+    free(changes->conflicts);
+    memset(changes, 0, sizeof(*changes));
+}
+
+BOOL store_external_changes_any(const StoreExternalChanges *changes) {
+    if (!changes) return FALSE;
+    return changes->routes_changed ||
+           changes->added_count > 0 ||
+           changes->updated_count > 0 ||
+           changes->removed_count > 0 ||
+           changes->conflict_count > 0;
+}
+
+static void reconcile_routes_json(Store *store, ReconcileScratch *sc,
+                                  BOOL check_filter, StoreExternalChanges *out_changes) {
+    const wchar_t *slash;
+    BOOL should_check = TRUE;
+    StoreFileVersion cur_ver;
+    char *rdata = NULL;
+    size_t rlen = 0;
+    unsigned char cur_hash[32];
+    CfgSharedRoutes next_shared;
+    const char *def_rel_c;
+    char *def_u8 = NULL;
+    wchar_t *next_active = NULL;
+    StoreFolder *next_folders = NULL, *next_routes = NULL;
+    size_t next_fcount = 0, next_rcount = 0;
+
+    if (!store->has_sync_root || !store->routes_path[0]) return;
+    if (check_filter) {
+        make_path_key(store->routes_path, sc->key_buf);
+        should_check = path_list_contains(&sc->changed_keys, sc->key_buf);
+        if (!should_check) {
+            wcscpy_s(sc->path_buf, STORE_PATH_CAP, store->routes_path);
+            slash = wcsrchr(sc->path_buf, L'\\');
+            if (slash && slash > sc->path_buf) {
+                sc->path_buf[slash - sc->path_buf] = L'\0';
+                make_folder_key(sc->path_buf, sc->key_buf);
+                should_check = path_list_contains(&sc->changed_parents, sc->key_buf);
+            }
+        }
+    }
+    if (!should_check) return;
+
+    file_version_stat(store->routes_path, &cur_ver);
+    if (file_version_equal(&cur_ver, &store->routes_version)) return;
+
+    if (!cur_ver.exists) {
+        store->routes_version = cur_ver;
+        store->has_routes_hash = FALSE;
+        memset(store->routes_hash, 0, 32);
+        return;
+    }
+
+    if (!store_read_file(store->routes_path, &rdata, &rlen, MAX_NOTE_BYTES)) return;
+    store_sha256(rdata, rlen, cur_hash);
+    if (store->has_routes_hash && memcmp(cur_hash, store->routes_hash, 32) == 0) {
+        store->routes_version = cur_ver;
+        free(rdata);
+        return;
+    }
+
+    cfg_shared_init(&next_shared);
+    if (rlen > 0 && cfg_shared_parse(rdata, rlen, &next_shared) != CFG_OK) {
+        cfg_shared_free(&next_shared);
+        free(rdata);
+        return;
+    }
+    free(rdata);
+
+    def_rel_c = (next_shared.default_dir && next_shared.default_dir[0]) ? next_shared.default_dir : DEFAULT_REL_INBOX;
+    if (cfg_path_resolve(store->local_cfg.sync_root, def_rel_c, CFG_SEP_WINDOWS, &def_u8) != CFG_OK || !def_u8) {
+        free(def_u8);
+        cfg_shared_free(&next_shared);
+        return;
+    }
+    next_active = (wchar_t *)calloc(STORE_PATH_CAP, sizeof(wchar_t));
+    if (!next_active || !utf8_to_wide_buf(def_u8, next_active, STORE_PATH_CAP) || !store_ensure_dir(next_active)) {
+        free(next_active);
+        free(def_u8);
+        cfg_shared_free(&next_shared);
+        return;
+    }
+    free(def_u8);
+
+    if (!collect_folders_and_routes(&store->local_cfg, &next_shared, next_active,
+                                    &next_folders, &next_fcount, &next_routes, &next_rcount)) {
+        free(next_active);
+        cfg_shared_free(&next_shared);
+        return;
+    }
+
+    cfg_shared_free(&store->shared_cfg);
+    store->shared_cfg = next_shared;
+    wcscpy_s(store->active_dir, STORE_PATH_CAP, next_active);
+    free(next_active);
+    utf8_to_wide_buf(def_rel_c, store->default_rel, STORE_PATH_CAP);
+    free(store->folders);
+    store->folders = next_folders;
+    store->folder_count = next_fcount;
+    free(store->configured_routes);
+    store->configured_routes = next_routes;
+    store->configured_route_count = next_rcount;
+    store->routes_version = cur_ver;
+    memcpy(store->routes_hash, cur_hash, 32);
+    store->has_routes_hash = TRUE;
+    out_changes->routes_changed = TRUE;
+}
+
+static BOOL reconcile_scan_folder(Store *store, size_t fi, size_t orig_record_count,
+                                  ReconcileScratch *sc,
+                                  StoreDirtyCallback is_dirty, void *dirty_ctx,
+                                  StoreExternalChanges *out_changes) {
+    const StoreFolder *folder = &store->folders[fi];
+    DWORD attr = GetFileAttributesW(folder->dir);
+    char *dir_u8 = NULL;
+    WIN32_FIND_DATAW fd;
+    HANDLE find;
+
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return TRUE;
+
+    sc->inferred_buf[0] = L'\0';
+    if (store_utf16_to_utf8(folder->dir, &dir_u8, NULL)) {
+        const char *inf = cfg_infer_tag_for_folder(&store->local_cfg,
+                                                   store->has_sync_root ? &store->shared_cfg : NULL,
+                                                   dir_u8, true);
+        if (inf) utf8_to_wide_buf(inf, sc->inferred_buf, TAG_NAME_CAP);
+        free(dir_u8);
+    }
+
+    if (swprintf_s(sc->pattern_buf, STORE_PATH_CAP, L"%s\\*.md", folder->dir) < 0) return TRUE;
+    find = FindFirstFileW(sc->pattern_buf, &fd);
+    if (find == INVALID_HANDLE_VALUE) return TRUE;
+
+    do {
+        size_t fn_len, ri, match_idx = (size_t)-1;
+        unsigned long long fsize;
+        StoreFileVersion fver;
+
+        if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        if (fd.cFileName[0] == L'.') continue;
+        if (!fd.nFileSizeHigh && !fd.nFileSizeLow) continue;
+        fn_len = wcslen(fd.cFileName);
+        if (fn_len < 4 || fn_len >= STORE_NAME_CAP || _wcsicmp(fd.cFileName + fn_len - 3, L".md") != 0) continue;
+        if (swprintf_s(sc->path_buf, STORE_PATH_CAP, L"%s\\%s", folder->dir, fd.cFileName) < 0) continue;
+
+        make_path_key(sc->path_buf, sc->key_buf);
+        for (ri = 0; ri < orig_record_count; ++ri) {
+            if (wcscmp(sc->tracked_keys[ri], sc->key_buf) == 0) {
+                match_idx = ri;
+                break;
+            }
+        }
+
+        file_version_stat(sc->path_buf, &fver);
+        fsize = ((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+
+        if (match_idx != (size_t)-1) {
+            StoreRecord *existing = &store->records[match_idx];
+            StoreTrackEntry *te = track_find(store, existing->id);
+            char *data = NULL;
+            size_t data_len = 0;
+            unsigned char fhash[32];
+            MdDoc doc;
+            BOOL dirty;
+
+            sc->seen_existing[match_idx] = TRUE;
+            if (te && file_version_equal(&fver, &te->version)) continue;
+
+            if (fsize > MAX_NOTE_BYTES) {
+                dirty = is_dirty ? is_dirty(existing->id, dirty_ctx) : FALSE;
+                if (dirty) {
+                    if (!append_conflict(out_changes, existing->id, FALSE)) { FindClose(find); return FALSE; }
+                } else {
+                    track_upsert(store, existing->id, &fver, NULL, FALSE);
+                    ++existing->revision;
+                    if (!append_id_list(&out_changes->updated_ids, &out_changes->updated_count, existing->id)) {
+                        FindClose(find); return FALSE;
+                    }
+                }
+                continue;
+            }
+
+            if (!store_read_file(sc->path_buf, &data, &data_len, MAX_NOTE_BYTES)) {
+                continue;
+            }
+            if (data_len > 0 && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, data, (int)data_len, NULL, 0) <= 0) {
+                free(data);
+                dirty = is_dirty ? is_dirty(existing->id, dirty_ctx) : FALSE;
+                if (dirty) {
+                    if (!append_conflict(out_changes, existing->id, FALSE)) { FindClose(find); return FALSE; }
+                } else {
+                    track_upsert(store, existing->id, &fver, NULL, FALSE);
+                    ++existing->revision;
+                    if (!append_id_list(&out_changes->updated_ids, &out_changes->updated_count, existing->id)) {
+                        FindClose(find); return FALSE;
+                    }
+                }
+                continue;
+            }
+
+            store_sha256(data, data_len, fhash);
+            if (te && te->has_hash && memcmp(fhash, te->hash, 32) == 0) {
+                te->version = fver;
+                free(data);
+                continue;
+            }
+
+            if (md_doc_parse(data, data_len, &doc) != MD_OK) {
+                free(data);
+                continue;
+            }
+            free(data);
+
+            if ((!doc.title || is_blank_utf8(doc.title, strlen(doc.title))) &&
+                is_blank_utf8(md_doc_body(&doc), doc.body_len)) {
+                md_doc_free(&doc);
+                sc->seen_existing[match_idx] = FALSE;
+                continue;
+            }
+
+            dirty = is_dirty ? is_dirty(existing->id, dirty_ctx) : FALSE;
+            if (dirty) {
+                if (!append_conflict(out_changes, existing->id, FALSE)) {
+                    md_doc_free(&doc); FindClose(find); return FALSE;
+                }
+            } else {
+                populate_record_from_doc(existing, &doc, existing->filename, sc->inferred_buf);
+                existing->route_origin = folder->origin;
+                wcscpy_s(existing->route_tag, TAG_NAME_CAP, sc->inferred_buf);
+                wcscpy_s(existing->folder_key, STORE_PATH_CAP, folder->folder_key);
+                track_upsert(store, existing->id, &fver, fhash, TRUE);
+                ++existing->revision;
+                if (!append_id_list(&out_changes->updated_ids, &out_changes->updated_count, existing->id)) {
+                    md_doc_free(&doc); FindClose(find); return FALSE;
+                }
+            }
+            md_doc_free(&doc);
+            continue;
+        }
+
+        /* Unmatched file -> candidate newly discovered note or moved note */
+        {
+            DiscoveredFile *df = (DiscoveredFile *)calloc(1, sizeof(*df));
+            if (!df) { FindClose(find); return FALSE; }
+            wcscpy_s(df->path, STORE_PATH_CAP, sc->path_buf);
+            wcscpy_s(df->filename, STORE_NAME_CAP, fd.cFileName);
+            wcsncpy_s(df->stem, STORE_NAME_CAP, fd.cFileName, fn_len - 3);
+            wcscpy_s(df->inferred_tag, TAG_NAME_CAP, sc->inferred_buf);
+            df->folder_idx = fi;
+            df->version = fver;
+            df->ft_creation = fd.ftCreationTime;
+
+            if (fsize > MAX_NOTE_BYTES) {
+                df->oversized = TRUE;
+                if (!append_discovered(sc, df)) { free(df); FindClose(find); return FALSE; }
+                continue;
+            }
+            if (!store_read_file(sc->path_buf, &df->raw, &df->raw_len, MAX_NOTE_BYTES)) {
+                free(df);
+                continue;
+            }
+            if (df->raw_len > 0 &&
+                MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, df->raw, (int)df->raw_len, NULL, 0) <= 0) {
+                free(df->raw);
+                df->raw = NULL;
+                df->raw_len = 0;
+                df->invalid_utf8 = TRUE;
+                if (!append_discovered(sc, df)) { free(df); FindClose(find); return FALSE; }
+                continue;
+            }
+            {
+                MdDoc doc;
+                if (md_doc_parse(df->raw, df->raw_len, &doc) != MD_OK) {
+                    free(df->raw);
+                    free(df);
+                    continue;
+                }
+                if ((!doc.title || is_blank_utf8(doc.title, strlen(doc.title))) &&
+                    is_blank_utf8(md_doc_body(&doc), doc.body_len)) {
+                    md_doc_free(&doc);
+                    free(df->raw);
+                    free(df);
+                    continue;
+                }
+                if (doc.id && doc.id[0]) utf8_to_wide_buf(doc.id, df->id, STORE_ID_CAP);
+                md_doc_free(&doc);
+            }
+            store_sha256(df->raw, df->raw_len, df->hash);
+            if (!append_discovered(sc, df)) {
+                free(df->raw);
+                free(df);
+                FindClose(find);
+                return FALSE;
+            }
+        }
+    } while (FindNextFileW(find, &fd));
+
+    FindClose(find);
+    return TRUE;
+}
+
+BOOL store_reconcile_external(Store *store,
+                              const wchar_t *const *changed_paths, size_t changed_count,
+                              StoreDirtyCallback is_dirty, void *dirty_ctx,
+                              StoreExternalChanges *out_changes) {
+    ReconcileScratch *sc;
+    size_t i, orig_count;
+    DiscoveredFile *df;
+    BOOL scan_all, has_missing = FALSE, any_scanned = FALSE;
+
+    if (!out_changes) return FALSE;
+    memset(out_changes, 0, sizeof(*out_changes));
+    if (!store) return FALSE;
+
+    self_delete_prune(store);
+    if (changed_paths != NULL && changed_count == 0) return TRUE;
+
+    sc = (ReconcileScratch *)calloc(1, sizeof(*sc));
+    if (!sc) return FALSE;
+
+    if (changed_paths != NULL) {
+        for (i = 0; i < changed_count; ++i) {
+            const wchar_t *slash;
+            if (!changed_paths[i] || !*changed_paths[i]) continue;
+            make_path_key(changed_paths[i], sc->key_buf);
+            if (!path_list_add(&sc->changed_keys, sc->key_buf)) goto fail;
+            wcscpy_s(sc->path_buf, STORE_PATH_CAP, changed_paths[i]);
+            slash = wcsrchr(sc->path_buf, L'\\');
+            if (!slash) slash = wcsrchr(sc->path_buf, L'/');
+            if (slash && slash > sc->path_buf) {
+                size_t plen = (size_t)(slash - sc->path_buf);
+                if (plen == 2 && sc->path_buf[1] == L':') plen = 3;
+                sc->path_buf[plen] = L'\0';
+                make_folder_key(sc->path_buf, sc->key_buf);
+                if (!path_list_add(&sc->changed_parents, sc->key_buf)) goto fail;
+            }
+        }
+    }
+
+    reconcile_routes_json(store, sc, changed_paths != NULL, out_changes);
+
+    scan_all = (changed_paths == NULL || out_changes->routes_changed);
+    if (store->folder_count > 0) {
+        sc->folder_scanned = (BOOL *)calloc(store->folder_count, sizeof(BOOL));
+        if (!sc->folder_scanned) goto fail;
+        for (i = 0; i < store->folder_count; ++i) {
+            if (scan_all ||
+                path_list_contains(&sc->changed_keys, store->folders[i].folder_key) ||
+                path_list_contains(&sc->changed_parents, store->folders[i].folder_key)) {
+                sc->folder_scanned[i] = TRUE;
+                if (!path_list_add(&sc->scanned_folder_keys, store->folders[i].folder_key)) goto fail;
+                any_scanned = TRUE;
+            }
+        }
+    }
+
+    if (!any_scanned && !out_changes->routes_changed) {
+        free_reconcile_scratch(sc);
+        return TRUE;
+    }
+
+    orig_count = store->record_count;
+    if (orig_count > 0) {
+        sc->tracked_keys = (wchar_t (*)[STORE_PATH_CAP])calloc(orig_count, sizeof(*sc->tracked_keys));
+        sc->seen_existing = (BOOL *)calloc(orig_count, sizeof(BOOL));
+        sc->to_remove = (BOOL *)calloc(orig_count, sizeof(BOOL));
+        if (!sc->tracked_keys || !sc->seen_existing || !sc->to_remove) goto fail;
+        for (i = 0; i < orig_count; ++i) {
+            if (store_record_path(store, &store->records[i], sc->path_buf)) {
+                make_path_key(sc->path_buf, sc->tracked_keys[i]);
+            }
+        }
+    }
+
+    for (i = 0; i < store->folder_count; ++i) {
+        if (sc->folder_scanned[i]) {
+            if (!reconcile_scan_folder(store, i, orig_count, sc, is_dirty, dirty_ctx, out_changes)) goto fail;
+        }
+    }
+
+    for (i = 0; i < orig_count; ++i) {
+        if (path_list_contains(&sc->scanned_folder_keys, store->records[i].folder_key) && !sc->seen_existing[i]) {
+            has_missing = TRUE;
+            break;
+        }
+    }
+    if (has_missing) {
+        for (i = 0; i < store->folder_count; ++i) {
+            if (!sc->folder_scanned[i]) {
+                sc->folder_scanned[i] = TRUE;
+                if (!path_list_add(&sc->scanned_folder_keys, store->folders[i].folder_key)) goto fail;
+                if (!reconcile_scan_folder(store, i, orig_count, sc, is_dirty, dirty_ctx, out_changes)) goto fail;
+            }
+        }
+    }
+
+    /* Resolve missing records: cross-folder external move vs external deletion */
+    for (i = 0; i < orig_count; ++i) {
+        StoreRecord *rec = &store->records[i];
+        DiscoveredFile *match_df = NULL;
+        BOOL dirty;
+        if (!path_list_contains(&sc->scanned_folder_keys, rec->folder_key) || sc->seen_existing[i]) continue;
+
+        for (df = sc->discovered_head; df; df = df->next) {
+            if (!df->consumed && df->id[0] && wcscmp(df->id, rec->id) == 0) {
+                match_df = df;
+                break;
+            }
+        }
+
+        dirty = is_dirty ? is_dirty(rec->id, dirty_ctx) : FALSE;
+        if (match_df != NULL) {
+            const StoreFolder *dest_folder = &store->folders[match_df->folder_idx];
+            match_df->consumed = TRUE;
+            if (dirty) {
+                StoreTrackEntry *te = track_find(store, rec->id);
+                if (!te) te = track_upsert(store, rec->id, NULL, NULL, FALSE);
+                if (te) {
+                    te->has_pending_reloc = TRUE;
+                    wcscpy_s(te->reloc_dir, STORE_PATH_CAP, dest_folder->dir);
+                    wcscpy_s(te->reloc_filename, STORE_NAME_CAP, match_df->filename);
+                    wcscpy_s(te->reloc_folder_key, STORE_PATH_CAP, dest_folder->folder_key);
+                    te->reloc_origin = dest_folder->origin;
+                    wcscpy_s(te->reloc_tag, TAG_NAME_CAP, match_df->inferred_tag);
+                }
+                if (!append_conflict(out_changes, rec->id, FALSE)) goto fail;
+            } else {
+                MdDoc doc;
+                if (match_df->raw && md_doc_parse(match_df->raw, match_df->raw_len, &doc) == MD_OK) {
+                    populate_record_from_doc(rec, &doc, match_df->filename, match_df->inferred_tag);
+                    md_doc_free(&doc);
+                }
+                wcscpy_s(rec->dir, STORE_PATH_CAP, dest_folder->dir);
+                wcscpy_s(rec->filename, STORE_NAME_CAP, match_df->filename);
+                rec->route_origin = dest_folder->origin;
+                wcscpy_s(rec->route_tag, TAG_NAME_CAP, match_df->inferred_tag);
+                wcscpy_s(rec->folder_key, STORE_PATH_CAP, dest_folder->folder_key);
+                track_upsert(store, rec->id, &match_df->version, match_df->hash, TRUE);
+                ++rec->revision;
+                if (!append_id_list(&out_changes->updated_ids, &out_changes->updated_count, rec->id)) goto fail;
+            }
+        } else {
+            if (dirty) {
+                if (!append_conflict(out_changes, rec->id, TRUE)) goto fail;
+            } else {
+                sc->to_remove[i] = TRUE;
+                if (!append_id_list(&out_changes->removed_ids, &out_changes->removed_count, rec->id)) goto fail;
+            }
+        }
+    }
+
+    /* Compact cleanly deleted records */
+    if (orig_count > 0) {
+        size_t write_idx = 0;
+        for (i = 0; i < orig_count; ++i) {
+            if (sc->to_remove[i]) {
+                track_remove(store, store->records[i].id);
+                store_remove_window_state(store, store->records[i].id);
+                store_record_free_fields(&store->records[i]);
+            } else {
+                if (write_idx != i) store->records[write_idx] = store->records[i];
+                ++write_idx;
+            }
+        }
+        store->record_count = write_idx;
+    }
+
+    /* Add remaining discovered files as new records */
+    for (df = sc->discovered_head; df; df = df->next) {
+        const StoreFolder *folder = &store->folders[df->folder_idx];
+        wchar_t cand_id[STORE_ID_CAP];
+        StoreRecord rec;
+        if (df->consumed) continue;
+
+        wcscpy_s(cand_id, STORE_ID_CAP, df->id[0] ? df->id : df->stem);
+        if (!cand_id[0] || id_seen(store->records, store->record_count, cand_id)) {
+            unsigned suffix = 2;
+            wcsncpy_s(cand_id, STORE_ID_CAP, df->stem, STORE_ID_CAP - 1);
+            while (id_seen(store->records, store->record_count, cand_id)) {
+                wchar_t base[64];
+                wcsncpy_s(base, 64, df->stem, 60);
+                swprintf_s(cand_id, STORE_ID_CAP, L"%s~%u", base, suffix++);
+            }
+        }
+
+        memset(&rec, 0, sizeof(rec));
+        wcscpy_s(rec.id, STORE_ID_CAP, cand_id);
+        wcscpy_s(rec.filename, STORE_NAME_CAP, df->filename);
+        wcscpy_s(rec.dir, STORE_PATH_CAP, folder->dir);
+        wcscpy_s(rec.folder_key, STORE_PATH_CAP, folder->folder_key);
+        rec.route_origin = folder->origin;
+        wcscpy_s(rec.route_tag, TAG_NAME_CAP, df->inferred_tag);
+        rec.persisted = TRUE;
+
+        if (df->oversized || df->invalid_utf8) {
+            rec.display_title = _wcsdup(df->stem);
+            rec.created_day = resolve_created_day(NULL, rec.id, &df->ft_creation);
+        } else {
+            MdDoc doc;
+            if (!df->raw || md_doc_parse(df->raw, df->raw_len, &doc) != MD_OK) continue;
+            populate_record_from_doc(&rec, &doc, df->filename, df->inferred_tag);
+            rec.created_day = resolve_created_day(&doc, rec.id, &df->ft_creation);
+            md_doc_free(&doc);
+        }
+
+        if (store->record_count == store->record_cap) {
+            size_t next = store->record_cap ? store->record_cap * 2 : 32;
+            StoreRecord *g = (StoreRecord *)realloc(store->records, next * sizeof(*g));
+            if (!g) { store_record_free_fields(&rec); goto fail; }
+            store->records = g;
+            store->record_cap = next;
+        }
+        store->records[store->record_count++] = rec;
+        track_upsert(store, rec.id, &df->version, df->hash, !df->oversized && !df->invalid_utf8);
+        if (!append_id_list(&out_changes->added_ids, &out_changes->added_count, rec.id)) goto fail;
+    }
+
+    if (out_changes->added_count > 0 && store->record_count > 1) {
+        qsort(store->records, store->record_count, sizeof(*store->records), compare_records);
+    }
+
+    free_reconcile_scratch(sc);
+    return TRUE;
+
+fail:
+    free_reconcile_scratch(sc);
+    store_external_changes_free(out_changes);
+    return FALSE;
 }

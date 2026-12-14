@@ -45,6 +45,51 @@ typedef struct StoreRecord {
     unsigned revision;
 } StoreRecord;
 
+typedef struct StoreFileVersion {
+    BOOL exists;
+    DWORD size_high;
+    DWORD size_low;
+    FILETIME mtime;
+    FILETIME ctime;
+} StoreFileVersion;
+
+typedef struct StoreTrackEntry {
+    wchar_t id[STORE_ID_CAP];
+    StoreFileVersion version;
+    unsigned char hash[32];
+    BOOL has_hash;
+    BOOL has_pending_reloc;
+    wchar_t reloc_dir[STORE_PATH_CAP];
+    wchar_t reloc_filename[STORE_NAME_CAP];
+    wchar_t reloc_folder_key[STORE_PATH_CAP];
+    CfgRouteOrigin reloc_origin;
+    wchar_t reloc_tag[TAG_NAME_CAP];
+} StoreTrackEntry;
+
+typedef struct StoreSelfDelete {
+    wchar_t path_key[STORE_PATH_CAP];
+    ULONGLONG tick_ms;
+} StoreSelfDelete;
+
+typedef struct StoreConflictItem {
+    wchar_t id[STORE_ID_CAP];
+    BOOL deleted;
+} StoreConflictItem;
+
+typedef struct StoreExternalChanges {
+    BOOL routes_changed;
+    wchar_t (*added_ids)[STORE_ID_CAP];
+    size_t added_count;
+    wchar_t (*updated_ids)[STORE_ID_CAP];
+    size_t updated_count;
+    wchar_t (*removed_ids)[STORE_ID_CAP];
+    size_t removed_count;
+    StoreConflictItem *conflicts;
+    size_t conflict_count;
+} StoreExternalChanges;
+
+typedef BOOL (*StoreDirtyCallback)(const wchar_t *id, void *ctx);
+
 typedef struct Store {
     wchar_t local_config_path[STORE_PATH_CAP];
     wchar_t fallback_dir[STORE_PATH_CAP];
@@ -65,6 +110,17 @@ typedef struct Store {
     StoreRecord *records;
     size_t record_count;
     size_t record_cap;
+
+    StoreTrackEntry *tracked;
+    size_t tracked_count;
+    size_t tracked_cap;
+    StoreSelfDelete *self_deletes;
+    size_t self_delete_count;
+    size_t self_delete_cap;
+    StoreFileVersion routes_version;
+    unsigned char routes_hash[32];
+    BOOL has_routes_hash;
+    BOOL last_save_conflict;
 
     BOOL testing;
 } Store;
@@ -117,11 +173,23 @@ void store_record_free_fields(StoreRecord *rec);
 BOOL store_record_copy(StoreRecord *dst, const StoreRecord *src);
 
 /* Read / Save / Serialize / Delete */
-BOOL store_read_body(const Store *store, StoreRecord *rec, char **out_body_utf8, size_t *out_len);
+void store_sha256(const void *data, size_t len, unsigned char out_hash[32]);
+BOOL store_read_body(Store *store, StoreRecord *rec, char **out_body_utf8, size_t *out_len);
+BOOL store_reload_note(Store *store, StoreRecord *rec, char **out_body_utf8, size_t *out_len);
 BOOL store_serialize_markdown(const StoreRecord *rec, const char *body_utf8, size_t body_len,
                               char **out_buf, size_t *out_len);
 BOOL store_save_note(Store *store, StoreRecord *rec, const char *body_utf8, size_t body_len);
+BOOL store_force_save_note(Store *store, StoreRecord *rec, const char *body_utf8, size_t body_len);
 BOOL store_remove_note(Store *store, const wchar_t *id);
+BOOL store_discard_deleted_record(Store *store, const wchar_t *id);
+
+/* External change reconciliation */
+void store_external_changes_free(StoreExternalChanges *changes);
+BOOL store_external_changes_any(const StoreExternalChanges *changes);
+BOOL store_reconcile_external(Store *store,
+                              const wchar_t *const *changed_paths, size_t changed_count,
+                              StoreDirtyCallback is_dirty, void *dirty_ctx,
+                              StoreExternalChanges *out_changes);
 
 /* Local config window & app state */
 BOOL store_get_window_state(const Store *store, const wchar_t *id, StoreWindowState *out);
