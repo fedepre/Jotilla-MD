@@ -725,6 +725,77 @@ cleanup:
     if (pp) { remove_tree(pp->root); free(pp); }
 }
 
+static void test_welcome_note_with_populated_cloud(void) {
+    wchar_t root[PATH_CAP], drive[PATH_CAP], inbox[PATH_CAP];
+    wchar_t cfg1[PATH_CAP], fb1[PATH_CAP], cfg2[PATH_CAP], fb2[PATH_CAP];
+    StoreRecord cloud_rec;
+    StoreWindowState ws;
+    BOOL detected = FALSE;
+    size_t i;
+    int welcome_count = 0;
+
+    CHECK(make_temp_root(root, L"welcome"));
+    swprintf_s(drive, PATH_CAP, L"%s\\CloudDrive", root);
+    swprintf_s(inbox, PATH_CAP, L"%s\\CloudDrive\\Jotilla-MD\\Inbox", root);
+    swprintf_s(cfg1, PATH_CAP, L"%s\\pc1_local.json", root);
+    swprintf_s(fb1, PATH_CAP, L"%s\\pc1_fb", root);
+    swprintf_s(cfg2, PATH_CAP, L"%s\\pc2_local.json", root);
+    swprintf_s(fb2, PATH_CAP, L"%s\\pc2_fb", root);
+
+    /* Simulate populated Cloud Drive from another device */
+    store_free(&app_store);
+    CHECK(store_open(&app_store, cfg1, fb1));
+    app_store.testing = TRUE;
+    CHECK(store_set_sync_root(&app_store, drive, &detected) && !detected);
+    memset(&cloud_rec, 0, sizeof(cloud_rec));
+    CHECK(store_record_init_new(&app_store, &cloud_rec, 0, 0));
+    cloud_rec.title = _wcsdup(L"Synced Cloud Note");
+    CHECK(store_save_note(&app_store, &cloud_rec, "Already synced note", 19));
+    store_record_free_fields(&cloud_rec);
+    store_free(&app_store);
+
+    /* Fresh PC connects populated Cloud Drive -> Welcome note is still created and opened */
+    CHECK(store_open(&app_store, cfg2, fb2));
+    app_store.testing = TRUE;
+    CHECK(store_set_sync_root(&app_store, drive, &detected) && detected == TRUE);
+    CHECK(app_store.record_count == 1);
+    create_welcome_note_if_needed();
+    CHECK(app_store.record_count == 2);
+    for (i = 0; i < app_store.record_count; ++i) {
+        if (app_store.records[i].title && wcscmp(app_store.records[i].title, L"Welcome to Jotilla MD") == 0) {
+            ++welcome_count;
+            memset(&ws, 0, sizeof(ws));
+            CHECK(store_get_window_state(&app_store, app_store.records[i].id, &ws) && ws.has_open && ws.open);
+        }
+    }
+    CHECK(welcome_count == 1);
+    /* Idempotent once welcome_created=1 */
+    create_welcome_note_if_needed();
+    CHECK(app_store.record_count == 2);
+
+    /* Third PC connects Cloud Drive that already has Welcome note -> opens existing without duplicating */
+    store_free(&app_store);
+    DeleteFileW(cfg2);
+    CHECK(store_open(&app_store, cfg2, fb2));
+    app_store.testing = TRUE;
+    CHECK(store_set_sync_root(&app_store, drive, &detected) && detected == TRUE);
+    CHECK(app_store.record_count == 2);
+    create_welcome_note_if_needed();
+    CHECK(app_store.record_count == 2);
+    welcome_count = 0;
+    for (i = 0; i < app_store.record_count; ++i) {
+        if (app_store.records[i].title && wcscmp(app_store.records[i].title, L"Welcome to Jotilla MD") == 0) {
+            ++welcome_count;
+            memset(&ws, 0, sizeof(ws));
+            CHECK(store_get_window_state(&app_store, app_store.records[i].id, &ws) && ws.has_open && ws.open);
+        }
+    }
+    CHECK(welcome_count == 1);
+
+    store_free(&app_store);
+    remove_tree(root);
+}
+
 int main(void) {
     testing = TRUE;
     instance = GetModuleHandleW(NULL);
@@ -740,6 +811,7 @@ int main(void) {
     test_shared_config_sync_and_smart_root();
     test_default_inbox_and_startup_backfill();
     test_local_promotion_and_legacy_fallback();
+    test_welcome_note_with_populated_cloud();
 
     DestroyWindow(controller);
     printf("win_m7a_checks: %d checks, %d failures\n", g_checks, g_failures);

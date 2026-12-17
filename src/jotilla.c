@@ -2998,9 +2998,26 @@ static void create_welcome_note_if_needed(void) {
         "Use **bold**, *italic*, ~~strikethrough~~, or click the **?** button in the top bar anytime to see all keyboard shortcuts.\n";
     StoreRecord rec;
     StoreWindowState ws;
-    if (app_store.record_count > 0) return;
+    size_t i;
     created = store_get_app_state(&app_store, "welcome_created");
     if (created && strcmp(created, "1") == 0) return;
+    for (i = 0; i < app_store.record_count; ++i) {
+        const StoreRecord *existing = &app_store.records[i];
+        const wchar_t *t = existing->title ? existing->title : existing->display_title;
+        if (t && _wcsicmp(t, L"Welcome to Jotilla MD") == 0) {
+            memset(&ws, 0, sizeof(ws));
+            store_get_window_state(&app_store, existing->id, &ws);
+            ws.has_open = TRUE; ws.open = TRUE;
+            ws.has_scroll = TRUE; ws.scroll = TRUE;
+            if (!ws.has_geometry) {
+                ws.has_geometry = TRUE; ws.x = 120; ws.y = 100; ws.w = 360; ws.h = 420;
+            }
+            store_set_window_state(&app_store, existing->id, &ws);
+            store_set_app_state(&app_store, "welcome_created", "1");
+            store_save_local_config(&app_store);
+            return;
+        }
+    }
     memset(&rec, 0, sizeof(rec));
     if (!store_record_init_new(&app_store, &rec, current_palette, 0)) return;
     rec.title = _wcsdup(L"Welcome to Jotilla MD");
@@ -3077,7 +3094,7 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
     tray(TRUE);
     app_watcher = watcher_create(controller, WATCHER_NOTIFY_MESSAGE);
     update_watcher();
-    if (!startup) {
+    if (!startup && (!had_local_config || app_store.record_count == 0)) {
         create_welcome_note_if_needed();
     }
     startup_restore = startup;

@@ -123,13 +123,14 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     self.startup = self.startup || launch.enumCodeValue == keyAELaunchedAsLogInItem;
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     NSURL *directory=self.initialDirectory;
+    BOOL hasLocalConfig=NO;
     if (!self.portable && !directory) {
         NSURL *support=[NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:&error];
         NSURL *root=support ? JNProfileRoot(support) : nil;
         if (!support || ![NSFileManager.defaultManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]) { JNError(error); [NSApp terminate:nil]; return; }
         _configuration=[root URLByAppendingPathComponent:@"archive.path"];
         _localConfigURL=[root URLByAppendingPathComponent:@"local_config.json"];
-        BOOL hasLocalConfig=[NSFileManager.defaultManager fileExistsAtPath:_localConfigURL.path];
+        hasLocalConfig=[NSFileManager.defaultManager fileExistsAtPath:_localConfigURL.path];
         NSString *saved=[NSString stringWithContentsOfURL:_configuration encoding:NSUTF8StringEncoding error:NULL];
         saved=[saved stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         NSURL *fallback=[root URLByAppendingPathComponent:@"notes" isDirectory:YES];
@@ -176,7 +177,7 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     RegisterEventHotKey(kVK_ANSI_Equal,controlKey|optionKey,(EventHotKeyID){0x4a6f746c,2},GetApplicationEventTarget(),0,&_hotkeyPlus);
     RegisterEventHotKey(kVK_ANSI_Equal,controlKey|optionKey|shiftKey,(EventHotKeyID){0x4a6f746c,3},GetApplicationEventTarget(),0,&_hotkeyShiftPlus);
     if (status!=noErr) NSLog(@"Jotilla: global shortcut unavailable (%d); use the menu bar item.",(int)status);
-    if (!self.startup && !self.portable && !self.initialDirectory) {
+    if (!self.startup && !self.portable && !self.initialDirectory && (!hasLocalConfig || !self.store.records.count)) {
         [self createWelcomeNoteIfNeeded];
     }
     /* Restoring an existing session never activates the app or creates a note. */
@@ -487,8 +488,21 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     _quitting=YES; return NSTerminateNow;
 }
 - (BOOL)createWelcomeNoteIfNeeded {
-    if (!self.store || self.store.records.count > 0) return NO;
+    if (!self.store) return NO;
     if ([self.store.preferences[@"welcome_created"] isEqual:@"1"]) return NO;
+
+    for (JNRecord *existing in self.store.records) {
+        NSString *title = existing.title.length ? existing.title : existing.displayTitle;
+        if (title && [title caseInsensitiveCompare:@"Welcome to Jotilla MD"] == NSOrderedSame) {
+            existing.settings[@"open"] = @"1";
+            existing.settings[@"scroll"] = @"1";
+            if (!existing.settings[@"w"]) existing.settings[@"w"] = @"360";
+            if (!existing.settings[@"h"]) existing.settings[@"h"] = @"420";
+            self.store.preferences[@"welcome_created"] = @"1";
+            [self.store saveMetadata:NULL];
+            return YES;
+        }
+    }
 
     NSString *body =
         @"# Welcome to Jotilla MD\n"
