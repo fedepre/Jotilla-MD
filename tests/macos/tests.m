@@ -263,6 +263,30 @@ static void routingAndDualConfigChecks(void) {
     require([store2 setSyncRoot:syncRoot detectedExistingRoutes:&detected2 error:&error] && detected2,"second device detects existing routes.json");
     require(store2.records.count>=7 && store2.folders.count>=5,"second device loads all shared folders and notes immediately");
 
+    /* Local routes inside a newly widened sync_root are detected as promotable and promoted cleanly to routes.json */
+    NSURL *dtsDir=[syncRoot URLByAppendingPathComponent:@"Progetti/DTS/07_NOTES" isDirectory:YES];
+    require([fm createDirectoryAtURL:dtsDir withIntermediateDirectories:YES attributes:nil error:&error],"create promotable DTS folder");
+    NSURL *cfg3=[base URLByAppendingPathComponent:@"profile-mac3/local_config.json"];
+    NSURL *fallback3=[base URLByAppendingPathComponent:@"profile-mac3/notes" isDirectory:YES];
+    require([fm createDirectoryAtURL:cfg3.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error],"create mac3 profile");
+    JNStore *store3=[[JNStore alloc] initWithLocalConfigURL:cfg3 fallbackDirectory:fallback3 error:&error];
+    require(store3!=nil,"init store3 without sync_root");
+    JNRouteOrigin preSyncOrigin=JNRouteOriginShared;
+    require([store3 assignTag:@"dts" toFolderURL:dtsDir outOrigin:&preSyncOrigin error:&error] && preSyncOrigin==JNRouteOriginLocal,"route created before sync_root is local");
+    require([store3 assignTag:@"outside-only" toFolderURL:localOutside outOrigin:&preSyncOrigin error:&error] && preSyncOrigin==JNRouteOriginLocal,"outside route is local");
+    BOOL detected3=NO;
+    require([store3 setSyncRoot:syncRoot detectedExistingRoutes:&detected3 error:&error] && detected3,"store3 adopts syncRoot");
+    NSArray<JNFolderInfo *> *promotable=[store3 promotableLocalRoutes];
+    require(promotable.count==1 && [promotable.firstObject.routeTag isEqual:@"dts"] && [promotable.firstObject.relativePath isEqual:@"Progetti/DTS/07_NOTES"],"only local route inside sync_root is promotable");
+    NSUInteger promotedCount=0;
+    require([store3 promoteLocalRoutesToCloud:nil promotedCount:&promotedCount error:&error] && promotedCount==1,"promoteLocalRoutesToCloud moves #dts to routes.json");
+    require([store3 promotableLocalRoutes].count==0,"no promotable local routes left after promotion");
+    NSString *updatedRoutes=[NSString stringWithContentsOfURL:routesFile encoding:NSUTF8StringEncoding error:&error];
+    require([updatedRoutes containsString:@"\"dts\": \"Progetti/DTS/07_NOTES\""],"promoted #dts written to shared routes.json");
+    NSString *updatedLocal3=[NSString stringWithContentsOfURL:cfg3 encoding:NSUTF8StringEncoding error:&error];
+    require(![updatedLocal3 containsString:@"\"dts\""] && [updatedLocal3 containsString:@"\"outside-only\""],"promoted #dts removed from local_routes while outside route stays local");
+    store3=nil;
+
     store2=nil;
     require([fm removeItemAtURL:base error:&error],"remove M4 routing test base directory");
 }

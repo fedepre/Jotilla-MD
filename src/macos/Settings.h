@@ -15,6 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong, readonly) NSButton *chooseInboxButton;
 @property(nonatomic, strong, readonly) NSButton *revealInboxButton;
 @property(nonatomic, strong, readonly) NSButton *addRouteButton;
+@property(nonatomic, strong, readonly) NSButton *actionButton;
 @property(nonatomic, strong, readonly) NSButton *removeButton;
 @property(nonatomic, strong, readonly) NSButton *revealButton;
 
@@ -26,6 +27,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)revealDefaultInbox:(nullable id)sender;
 - (void)addRoute:(nullable id)sender;
 - (BOOL)assignTag:(NSString *)tag toFolderURL:(NSURL *)folderURL;
+- (void)performRowAction:(nullable id)sender;
 - (void)removeSelectedRoute:(nullable id)sender;
 - (void)revealSelectedRoute:(nullable id)sender;
 @end

@@ -2330,6 +2330,101 @@ routes_done:;
     return YES;
 }
 
+- (NSArray<JNFolderInfo *> *)promotableLocalRoutes {
+    if (!_syncRootURL) return @[];
+    NSMutableArray<JNFolderInfo *> *result = [NSMutableArray array];
+    for (JNFolderInfo *info in self.configuredRoutes) {
+        if (info.origin != JNRouteOriginLocal || !info.routeTag.length || !info.directoryURL) continue;
+        NSString *relPath = nil;
+        if ([self classifyFolderURL:info.directoryURL storedPath:&relPath] == JNRouteOriginShared && relPath.length) {
+            JNFolderInfo *copy = [JNFolderInfo new];
+            copy.origin = JNRouteOriginLocal;
+            copy.routeTag = info.routeTag;
+            copy.directoryURL = info.directoryURL;
+            copy.relativePath = relPath;
+            copy.displayName = info.displayName;
+            copy.folderKey = info.folderKey;
+            copy.shadowed = info.shadowed;
+            [result addObject:copy];
+        }
+    }
+    return result;
+}
+
+- (BOOL)promoteLocalRoutesToCloud:(nullable NSArray<NSString *> *)tags
+                    promotedCount:(nullable NSUInteger *)outCount
+                            error:(NSError **)error {
+    if (outCount) *outCount = 0;
+    if (!_syncRootURL || !_routesFileURL) {
+        return fail(error, @"Choose a Cloud Sync root folder before moving routes to Cloud Sync.");
+    }
+    if (![version(_localConfigURL) isEqual:_stateVersion]) {
+        return fail(error, @"Archive metadata changed outside Jotilla. Reload before changing routes.");
+    }
+
+    NSSet<NSString *> *filter = nil;
+    if (tags) {
+        NSMutableSet<NSString *> *normSet = [NSMutableSet setWithCapacity:tags.count];
+        for (NSString *t in tags) {
+            char *norm = NULL;
+            if (cfg_normalize_tag(t.UTF8String, &norm) == CFG_OK && norm) {
+                NSString *ns = [NSString stringWithUTF8String:norm];
+                if (ns.length) [normSet addObject:ns];
+            }
+            free(norm);
+        }
+        filter = normSet;
+    }
+
+    NSArray<JNFolderInfo *> *candidates = [self promotableLocalRoutes];
+    if (!candidates.count) return YES;
+
+    CfgLocalConfig nextLocal;
+    if (!buildCfgFromState(&_localConfig, _stateApp ?: @{}, _stateNotes ?: @{}, &nextLocal, error)) return NO;
+
+    CfgSharedRoutes nextShared;
+    if (cfg_shared_copy(&_sharedRoutes, &nextShared) != CFG_OK) {
+        cfg_local_free(&nextLocal);
+        return fail(error, @"Not enough memory to update routes.");
+    }
+
+    NSUInteger promoted = 0;
+    for (JNFolderInfo *info in candidates) {
+        if (filter && ![filter containsObject:info.routeTag]) continue;
+        if (!info.relativePath.length) continue;
+        CfgResult sr = cfg_shared_set_route(&nextShared, info.routeTag.UTF8String, info.relativePath.UTF8String);
+        if (sr != CFG_OK) {
+            cfg_local_free(&nextLocal);
+            cfg_shared_free(&nextShared);
+            return fail(error, cfgErrorMessage(sr, @"Could not add cloud route."));
+        }
+        cfg_shared_add_tag(&nextShared, info.routeTag.UTF8String, NULL);
+        cfg_local_remove_route(&nextLocal, info.routeTag.UTF8String);
+        ++promoted;
+    }
+
+    if (promoted == 0) {
+        cfg_local_free(&nextLocal);
+        cfg_shared_free(&nextShared);
+        return YES;
+    }
+
+    if (![self writeSharedRoutes:&nextShared atURL:_routesFileURL error:error]) {
+        cfg_local_free(&nextLocal);
+        cfg_shared_free(&nextShared);
+        return NO;
+    }
+
+    NSData *localData = serializeLocalConfig(&nextLocal, error);
+    cfg_local_free(&nextLocal);
+    cfg_shared_free(&nextShared);
+    if (!localData) return NO;
+    if (!JNWrite(localData, _localConfigURL, error)) return NO;
+
+    if (outCount) *outCount = promoted;
+    return [self reload:error];
+}
+
 /* Copy into an exclusively locked empty archive. The caller changes its
    preference only after this returns, then removes verified original files. */
 - (JNStore *)copyToDirectory:(NSURL *)directory error:(NSError **)error {

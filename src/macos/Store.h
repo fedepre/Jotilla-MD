@@ -101,6 +101,10 @@ typedef NS_ENUM(NSInteger, JNRouteOrigin) {
        movedCount:(nullable NSUInteger *)outMovedCount
             error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)removeRouteForTag:(NSString *)tag origin:(JNRouteOrigin)origin error:(NSError * _Nullable * _Nullable)error;
+- (NSArray<JNFolderInfo *> *)promotableLocalRoutes;
+- (BOOL)promoteLocalRoutesToCloud:(nullable NSArray<NSString *> *)tags
+                    promotedCount:(nullable NSUInteger *)outCount
+                            error:(NSError * _Nullable * _Nullable)error;
 - (NSURL *)destinationDirectoryForTags:(NSString *)tags
                                 origin:(nullable JNRouteOrigin *)outOrigin
                             matchedTag:(NSString * _Nullable * _Nullable)outMatchedTag;
