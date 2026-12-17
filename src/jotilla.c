@@ -3002,7 +3002,7 @@ static void create_welcome_note_if_needed(void) {
     created = store_get_app_state(&app_store, "welcome_created");
     if (created && strcmp(created, "1") == 0) return;
     memset(&rec, 0, sizeof(rec));
-    if (!store_record_init_new(&app_store, &rec, session_palette, 0)) return;
+    if (!store_record_init_new(&app_store, &rec, current_palette, 0)) return;
     rec.title = _wcsdup(L"Welcome to Jotilla MD");
     if (store_save_note(&app_store, &rec, body, strlen(body))) {
         memset(&ws, 0, sizeof(ws));

@@ -143,8 +143,14 @@ typedef struct StoreWindowState {
 } StoreWindowState;
 
 /* UTF-8 / UTF-16 helpers (caller frees allocated output with free()). */
-BOOL store_utf16_to_utf8(const wchar_t *src, char **out_utf8, size_t *out_len);
-BOOL store_utf8_to_utf16(const char *src, size_t len, wchar_t **out_wide, size_t *out_len);
+_Success_(return != FALSE)
+BOOL store_utf16_to_utf8(_In_opt_z_ const wchar_t *src,
+                         _Outptr_result_nullonfailure_ char **out_utf8,
+                         _Out_opt_ size_t *out_len);
+_Success_(return != FALSE)
+BOOL store_utf8_to_utf16(_In_reads_opt_(len) const char *src, size_t len,
+                         _Outptr_result_nullonfailure_ wchar_t **out_wide,
+                         _Out_opt_ size_t *out_len);
 BOOL store_read_file(const wchar_t *path, char **out_buf, size_t *out_len, size_t max_bytes);
 BOOL store_write_atomic(const wchar_t *path, const void *data, size_t len);
 BOOL store_ensure_dir(const wchar_t *dir);

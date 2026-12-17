@@ -23,7 +23,10 @@ static const char *PASTEL_NAMES[6] = {"yellow", "blue", "green", "pink", "purple
  * UTF-8 / UTF-16 & Filesystem Helpers
  * -------------------------------------------------------------------------- */
 
-BOOL store_utf16_to_utf8(const wchar_t *src, char **out_utf8, size_t *out_len) {
+_Success_(return != FALSE)
+BOOL store_utf16_to_utf8(_In_opt_z_ const wchar_t *src,
+                         _Outptr_result_nullonfailure_ char **out_utf8,
+                         _Out_opt_ size_t *out_len) {
     int src_len, needed;
     char *buf;
     if (!out_utf8) return FALSE;
@@ -50,7 +53,10 @@ BOOL store_utf16_to_utf8(const wchar_t *src, char **out_utf8, size_t *out_len) {
     return TRUE;
 }
 
-BOOL store_utf8_to_utf16(const char *src, size_t len, wchar_t **out_wide, size_t *out_len) {
+_Success_(return != FALSE)
+BOOL store_utf8_to_utf16(_In_reads_opt_(len) const char *src, size_t len,
+                         _Outptr_result_nullonfailure_ wchar_t **out_wide,
+                         _Out_opt_ size_t *out_len) {
     int needed;
     wchar_t *buf;
     if (!out_wide) return FALSE;
