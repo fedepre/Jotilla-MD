@@ -67,6 +67,7 @@ typedef struct SettingsWnd {
     HWND list, status, action_btn, open_route, remove_route;
     HFONT font, bold, small_font;
     HBRUSH bg_brush;
+    HIMAGELIST icons;
     int dpi;
     Store *store;
     SettingsActions actions;
@@ -85,6 +86,136 @@ static BOOL is_existing_dir(const wchar_t *path) {
     if (!path || !*path) return FALSE;
     attr = GetFileAttributesW(path);
     return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+static int CALLBACK font_enum_cb(const LOGFONTW *lf, const TEXTMETRICW *tm, DWORD type, LPARAM lparam) {
+    (void)lf; (void)tm; (void)type;
+    *(BOOL *)lparam = TRUE;
+    return 0;
+}
+
+static BOOL system_font_exists(HDC hdc, const wchar_t *face) {
+    LOGFONTW lf = {0};
+    BOOL found = FALSE;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    wcscpy_s(lf.lfFaceName, LF_FACESIZE, face);
+    EnumFontFamiliesExW(hdc, &lf, font_enum_cb, (LPARAM)&found, 0);
+    return found;
+}
+
+static HBITMAP create_glyph_icon_bitmap(HDC ref_dc, int sz, HFONT icon_font, wchar_t glyph, COLORREF tint) {
+    BITMAPINFO bmi = {0};
+    void *bits = NULL;
+    HDC mem_dc;
+    HBITMAP bmp;
+    HGDIOBJ old_bmp, old_font = NULL;
+    RECT rc = {0, 0, sz, sz};
+    DWORD *px;
+    int i, total = sz * sz;
+    BYTE tr = GetRValue(tint), tg = GetGValue(tint), tb = GetBValue(tint);
+
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = sz;
+    bmi.bmiHeader.biHeight = -sz;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    mem_dc = CreateCompatibleDC(ref_dc);
+    if (!mem_dc) return NULL;
+    bmp = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        DeleteDC(mem_dc);
+        return NULL;
+    }
+    memset(bits, 0, (size_t)total * 4);
+    old_bmp = SelectObject(mem_dc, bmp);
+    SetBkMode(mem_dc, TRANSPARENT);
+    SetTextColor(mem_dc, RGB(255, 255, 255));
+    if (icon_font) {
+        wchar_t ch[2] = {glyph, L'\0'};
+        old_font = SelectObject(mem_dc, icon_font);
+        DrawTextW(mem_dc, ch, 1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(mem_dc, old_font);
+    } else {
+        HBRUSH wb = CreateSolidBrush(RGB(255, 255, 255));
+        HPEN wp = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
+        HGDIOBJ ob = SelectObject(mem_dc, wb);
+        HGDIOBJ op = SelectObject(mem_dc, wp);
+        Ellipse(mem_dc, sz / 5, sz / 5, sz - sz / 5, sz - sz / 5);
+        SelectObject(mem_dc, ob);
+        SelectObject(mem_dc, op);
+        DeleteObject(wb);
+        DeleteObject(wp);
+    }
+    GdiFlush();
+    SelectObject(mem_dc, old_bmp);
+    DeleteDC(mem_dc);
+
+    px = (DWORD *)bits;
+    for (i = 0; i < total; ++i) {
+        DWORD v = px[i];
+        BYTE a = (BYTE)(v & 0xFFu);
+        if (a == 0) {
+            px[i] = 0;
+        } else {
+            BYTE r = (BYTE)(((unsigned)tr * (unsigned)a + 127u) / 255u);
+            BYTE g = (BYTE)(((unsigned)tg * (unsigned)a + 127u) / 255u);
+            BYTE b = (BYTE)(((unsigned)tb * (unsigned)a + 127u) / 255u);
+            px[i] = ((DWORD)a << 24) | ((DWORD)r << 16) | ((DWORD)g << 8) | (DWORD)b;
+        }
+    }
+    return bmp;
+}
+
+static void settings_build_icons(SettingsWnd *s) {
+    static const wchar_t GLYPHS[5] = {
+        0xE753, /* Cloud (CLOUD_OK) */
+        0xE7BA, /* Warning (CLOUD_MISSING) */
+        0xE898, /* Upload (LOCAL_PROMOTABLE) */
+        0xE8B7, /* Folder (LOCAL_ONLY) */
+        0xE8EC  /* Tag (SHARED_TAG_ONLY) */
+    };
+    static const COLORREF TINTS[5] = {
+        RGB(0, 120, 212),  /* Blue */
+        RGB(216, 108, 0),  /* Orange */
+        RGB(216, 108, 0),  /* Orange */
+        RGB(96, 88, 76),   /* Warm gray */
+        RGB(122, 112, 98)  /* Muted gray */
+    };
+    int sz = max(16, sscale(s, 16));
+    HDC hdc;
+    HIMAGELIST himl;
+    HFONT icon_font = NULL;
+    const wchar_t *face = NULL;
+    int i;
+
+    if (!s || !s->list) return;
+    hdc = GetDC(s->window);
+    if (!hdc) return;
+    if (system_font_exists(hdc, L"Segoe Fluent Icons")) face = L"Segoe Fluent Icons";
+    else if (system_font_exists(hdc, L"Segoe MDL2 Assets")) face = L"Segoe MDL2 Assets";
+    if (face) {
+        icon_font = CreateFontW(-MulDiv(12, s->dpi, 96), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face);
+    }
+    himl = ImageList_Create(sz, sz, ILC_COLOR32, 5, 0);
+    if (himl) {
+        for (i = 0; i < 5; ++i) {
+            HBITMAP bmp = create_glyph_icon_bitmap(hdc, sz, icon_font, GLYPHS[i], TINTS[i]);
+            if (bmp) {
+                ImageList_Add(himl, bmp, NULL);
+                DeleteObject(bmp);
+            }
+        }
+        ListView_SetImageList(s->list, himl, LVSIL_SMALL);
+        if (s->icons) ImageList_Destroy(s->icons);
+        s->icons = himl;
+    }
+    if (icon_font) DeleteObject(icon_font);
+    ReleaseDC(s->window, hdc);
 }
 
 HRESULT settings_pick_folder(HWND owner, const wchar_t *initial, const wchar_t *title,
@@ -246,8 +377,9 @@ static void settings_populate(SettingsWnd *s) {
         else if (row->kind == SETTINGS_ROW_LOCAL_PROMOTABLE) status_col = L"Local*";
         else if (row->kind == SETTINGS_ROW_SHARED_TAG_ONLY) status_col = L"Tag only";
 
-        item.mask = LVIF_TEXT;
+        item.mask = LVIF_TEXT | LVIF_IMAGE;
         item.iItem = (int)i;
+        item.iImage = (int)row->kind;
         item.pszText = (LPWSTR)status_col;
         ListView_InsertItem(s->list, &item);
 
@@ -314,7 +446,7 @@ static void settings_layout(SettingsWnd *s) {
     MoveWindow(s->list, m, y, max(100, w - 2 * m), list_h, TRUE);
     {
         RECT lrc;
-        int col0 = sscale(s, 72), col1 = sscale(s, 126), col2;
+        int col0 = sscale(s, 96), col1 = sscale(s, 126), col2;
         GetClientRect(s->list, &lrc);
         col2 = max(sscale(s, 140), lrc.right - col0 - col1 - sscale(s, 4));
         ListView_SetColumnWidth(s->list, 0, col0);
@@ -653,7 +785,7 @@ static LRESULT CALLBACK settings_proc(HWND window, UINT message, WPARAM wparam, 
         s->routes_hdr = CreateWindowExW(0, L"STATIC", L"Tag Folders",
             WS_CHILD | WS_VISIBLE, 0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_SET_ROUTES_HDR, app, NULL);
         s->hint = CreateWindowExW(0, L"STATIC",
-            L"Cloud: synced across your devices. Local*: inside Cloud Drive (click Move to Cloud). Missing: click Create Folder.",
+            L"Blue cloud: synced across your devices. Orange icon: local inside Cloud Drive or missing folder.",
             WS_CHILD | WS_VISIBLE, 0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_SET_HINT, app, NULL);
         s->tag_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_SET_TAG_EDIT, app, NULL);
@@ -681,6 +813,7 @@ static LRESULT CALLBACK settings_proc(HWND window, UINT message, WPARAM wparam, 
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_SET_REMOVE_ROUTE, app, NULL);
 
         settings_fonts(s);
+        settings_build_icons(s);
         settings_layout(s);
         settings_populate(s);
         return 0;
@@ -701,6 +834,7 @@ static LRESULT CALLBACK settings_proc(HWND window, UINT message, WPARAM wparam, 
     case WM_DPICHANGED: {
         RECT *rc = (RECT *)lparam;
         settings_fonts(s);
+        settings_build_icons(s);
         SetWindowPos(window, NULL, rc->left, rc->top, rc->right - rc->left, rc->bottom - rc->top, SWP_NOZORDER | SWP_NOACTIVATE);
         settings_layout(s);
         return 0;
@@ -715,6 +849,29 @@ static LRESULT CALLBACK settings_proc(HWND window, UINT message, WPARAM wparam, 
         NMHDR *hdr = (NMHDR *)lparam;
         if (hdr->hwndFrom == s->list && hdr->code == LVN_ITEMCHANGED) {
             settings_update_buttons(s);
+        } else if (hdr->hwndFrom == s->list && hdr->code == NM_CUSTOMDRAW) {
+            NMLVCUSTOMDRAW *cd = (NMLVCUSTOMDRAW *)lparam;
+            if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+            if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) return CDRF_NOTIFYSUBITEMDRAW;
+            if (cd->nmcd.dwDrawStage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) {
+                size_t idx = (size_t)cd->nmcd.dwItemSpec;
+                if (idx < s->row_count) {
+                    SettingsRowKind k = s->rows[idx].kind;
+                    if (cd->iSubItem == 0) {
+                        if (k == SETTINGS_ROW_CLOUD_OK) cd->clrText = RGB(0, 103, 192);
+                        else if (k == SETTINGS_ROW_CLOUD_MISSING || k == SETTINGS_ROW_LOCAL_PROMOTABLE) cd->clrText = RGB(194, 92, 0);
+                        else if (k == SETTINGS_ROW_SHARED_TAG_ONLY) cd->clrText = RGB(115, 105, 92);
+                        else cd->clrText = SETTINGS_INK;
+                    } else if (cd->iSubItem == 1) {
+                        cd->clrText = (k == SETTINGS_ROW_SHARED_TAG_ONLY) ? RGB(115, 105, 92) : SETTINGS_INK;
+                    } else {
+                        if (k == SETTINGS_ROW_CLOUD_MISSING || k == SETTINGS_ROW_LOCAL_PROMOTABLE) cd->clrText = RGB(194, 92, 0);
+                        else if (k == SETTINGS_ROW_SHARED_TAG_ONLY) cd->clrText = RGB(115, 105, 92);
+                        else cd->clrText = SETTINGS_INK;
+                    }
+                    return CDRF_NEWFONT;
+                }
+            }
         }
         return 0;
     }
@@ -755,6 +912,7 @@ static LRESULT CALLBACK settings_proc(HWND window, UINT message, WPARAM wparam, 
         return 0;
     case WM_NCDESTROY:
         free(s->rows);
+        if (s->icons) ImageList_Destroy(s->icons);
         if (s->font) DeleteObject(s->font);
         if (s->bold) DeleteObject(s->bold);
         if (s->small_font) DeleteObject(s->small_font);
