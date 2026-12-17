@@ -34,14 +34,14 @@ BEGIN
  BEGIN
   BLOCK "040904B0"
   BEGIN
-   VALUE "CompanyName", "Alessio Garau\0"
-   VALUE "FileDescription", "Jotilla - Tiny Sticky Notes for Windows\0"
+   VALUE "CompanyName", "Jotilla MD (fork of GarauGarau/Jotilla)\0"
+   VALUE "FileDescription", "Jotilla MD - Markdown Sticky Notes with Cloud Sync\0"
    VALUE "FileVersion", APP_VERSION "\0"
-   VALUE "InternalName", "Jotilla\0"
-   VALUE "OriginalFilename", "Jotilla.exe\0"
-   VALUE "ProductName", "Jotilla\0"
+   VALUE "InternalName", "Jotilla MD\0"
+   VALUE "OriginalFilename", "Jotilla-MD.exe\0"
+   VALUE "ProductName", "Jotilla MD\0"
    VALUE "ProductVersion", APP_VERSION "\0"
-   VALUE "LegalCopyright", "MIT - Alessio Garau\0"
+   VALUE "LegalCopyright", "MIT - Original copyright (c) 2026 Alessio Garau\0"
   END
  END
  BLOCK "VarFileInfo"

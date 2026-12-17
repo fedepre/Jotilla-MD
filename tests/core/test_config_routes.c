@@ -232,6 +232,10 @@ static void test_path_normalization_and_relpath(void) {
     free(p);
 
     CHECK(cfg_routes_file_path("/Users/mario/Google Drive", CFG_SEP_POSIX, &p) == CFG_OK);
+    CHECK_STR_EQ(p, "/Users/mario/Google Drive/Jotilla-MD/routes.json");
+    free(p);
+
+    CHECK(cfg_legacy_routes_file_path("/Users/mario/Google Drive", CFG_SEP_POSIX, &p) == CFG_OK);
     CHECK_STR_EQ(p, "/Users/mario/Google Drive/Jotilla/routes.json");
     free(p);
 

@@ -1,7 +1,7 @@
 #include <windows.h>
 #include "resource.h"
 IDI_APP ICON "assets/jotilla.ico"
-IDR_APPLICATION RCDATA "dist/Jotilla.exe"
+IDR_APPLICATION RCDATA "dist/Jotilla-MD.exe"
 IDR_LICENSE RCDATA "LICENSE"
 1 VERSIONINFO
  FILEVERSION APP_VERSION_NUM
@@ -13,11 +13,11 @@ BEGIN
  BEGIN
   BLOCK "040904B0"
   BEGIN
-   VALUE "FileDescription", "Jotilla Setup\0"
+   VALUE "FileDescription", "Jotilla MD Setup\0"
    VALUE "FileVersion", APP_VERSION "\0"
-   VALUE "ProductName", "Jotilla\0"
+   VALUE "ProductName", "Jotilla MD\0"
    VALUE "ProductVersion", APP_VERSION "\0"
-   VALUE "LegalCopyright", "MIT - Alessio Garau\0"
+   VALUE "LegalCopyright", "MIT - Original copyright (c) 2026 Alessio Garau\0"
   END
  END
  BLOCK "VarFileInfo"

@@ -540,7 +540,11 @@ CfgResult cfg_path_resolve(const char *sync_root,
 }
 
 CfgResult cfg_routes_file_path(const char *sync_root, CfgPathSep sep, char **out_path) {
-    return cfg_path_resolve(sync_root, "Jotilla/routes.json", sep, out_path);
+    return cfg_path_resolve(sync_root, CFG_DEFAULT_CLOUD_DIR "/routes.json", sep, out_path);
+}
+
+CfgResult cfg_legacy_routes_file_path(const char *sync_root, CfgPathSep sep, char **out_path) {
+    return cfg_path_resolve(sync_root, CFG_LEGACY_CLOUD_DIR "/routes.json", sep, out_path);
 }
 
 bool cfg_paths_equal(const char *path_a, const char *path_b, bool case_insensitive) {
@@ -1506,7 +1510,7 @@ CfgResult cfg_shared_serialize(const CfgSharedRoutes *cfg, char **out_buf, size_
         return CFG_ERR_NOMEM;
     }
 
-    const char *def_dir = (cfg->default_dir && cfg->default_dir[0]) ? cfg->default_dir : "Jotilla/Inbox";
+    const char *def_dir = (cfg->default_dir && cfg->default_dir[0]) ? cfg->default_dir : CFG_DEFAULT_INBOX_REL;
     CfgResult res = obj_set_new(root, "default", json_new_string(def_dir));
     if (res != CFG_OK) goto fail;
 
@@ -1729,7 +1733,7 @@ CfgResult cfg_route_resolve(const CfgLocalConfig *local,
 
     const char *def_rel = (shared && shared->default_dir && shared->default_dir[0])
                               ? shared->default_dir
-                              : "Jotilla/Inbox";
+                              : CFG_DEFAULT_INBOX_REL;
     char *resolved = NULL;
     CfgResult r = cfg_path_resolve(local->sync_root, def_rel, sep, &resolved);
     if (r != CFG_OK) {
@@ -1821,7 +1825,7 @@ CfgResult cfg_collect_folders(const CfgLocalConfig *local,
     if (has_sync) {
         const char *def_rel = (shared && shared->default_dir && shared->default_dir[0])
                                   ? shared->default_dir
-                                  : "Jotilla/Inbox";
+                                  : CFG_DEFAULT_INBOX_REL;
         char *resolved = NULL;
         CfgResult r = cfg_path_resolve(local->sync_root, def_rel, sep, &resolved);
         if (r != CFG_OK) {

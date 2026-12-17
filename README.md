@@ -1,73 +1,96 @@
-# <img src="assets/jotilla.png" width="36" height="36" alt="Greek iota on a yellow note"> Jotilla - Sticky notes, on silicon
+# <img src="assets/jotilla.png" width="38" height="38" alt="Jotilla MD icon"> Jotilla MD — Markdown Sticky Notes with Cloud Sync
 
-Small, native notes with autosave, an archive and a calendar. No extra dependencies.
+Native, lightweight desktop sticky notes for **macOS** and **Windows** — stored as plain **UTF-8 Markdown (`.md`)** files with YAML frontmatter, automatic **Cloud Drive sync**, and **tag-based folder routing**.
 
-**[Visit the Jotilla website](https://garaugarau.github.io/Jotilla/)**
+> **Open-source fork of [GarauGarau/Jotilla](https://github.com/GarauGarau/Jotilla)** by **Alessio Garau** (MIT License).
+> Built with gratitude on top of the original native C / AppKit / Win32 architecture.
 
-## Download
+![Jotilla to Jotilla MD evolution](docs/screenshots/jotilla-evolution.png)
 
-| System | Installer | Portable · no installation |
+---
+
+## What's Different from Classic Jotilla?
+
+| Feature | Classic Jotilla | Jotilla MD |
 |---|---|---|
-| Windows 10/11 · x64 | [Setup (.exe)](https://github.com/GarauGarau/Jotilla/releases/download/v1.10.0/Jotilla-Setup-x64.exe) | [Portable ZIP](https://github.com/GarauGarau/Jotilla/releases/download/v1.10.0/Jotilla-portable-x64.zip) |
-| macOS 13+ · Apple Silicon / Intel · preview | [Setup (.pkg)](https://github.com/GarauGarau/Jotilla/releases/download/v1.10.0/Jotilla-Setup-universal.pkg) | [Portable ZIP](https://github.com/GarauGarau/Jotilla/releases/download/v1.10.0/Jotilla-portable-universal.zip) |
+| **Storage format** | `.txt` + `.rtf` + `notes.ini` in a single archive | Plain **UTF-8 `.md` files** with YAML frontmatter (`YYYYMMDD - Title.md`) |
+| **External tools & AI** | App-managed archive | Directly readable & editable by **Obsidian, VS Code, Git, and AI agents** (unknown YAML keys preserved) |
+| **Cloud Sync (Mac ↔ Win)** | Manual archive folder | **Cloud Drive Folder** (Google Drive, OneDrive, iCloud, Dropbox) with shared relative `Jotilla-MD/routes.json` |
+| **Tag Folders** | Tags for filtering only | Link any `#tag` to a specific folder — notes physically move to that folder and sync across devices |
+| **Live File Watcher** | Manual reload (`F5` / `Cmd+R`) | Native **`FSEvents`** (macOS) & **`ReadDirectoryChangesW`** (Windows) with silent reload and conflict banner |
+| **Pin on top** | — | **Pin button** in every note's title bar (always-on-top floating window, persisted per note) |
+| **Shortcut Hint (`?`)** | — | Built-in **`?` button** on every note showing all formatting, checklist, and navigation shortcuts |
+| **Markdown formatting** | Rich text + basic `#Title` | Live `#` / `##` / `###` headings, `**bold**`, `*italic*`, `<u>underline</u>`, `~~strike~~`, and interactive `- [ ]` / `- [x]` checklists |
 
-Run the installer, or extract the portable ZIP and launch Jotilla. For the Mac portable app, select the included `Notes.jotillaarchive` folder when prompted.
+---
 
-[Release notes and checksums](https://github.com/GarauGarau/Jotilla/releases). The macOS preview is not notarized.
+## How Cloud Sync & Tag Folders Work (3 Simple Steps)
 
-![Formatting, checklists and a collapsed note](docs/screenshots/notes.png)
+1. **Choose your Cloud Drive Folder:** Open **Sync & Folders** from the menu bar (macOS) or tray icon (Windows) and pick your Google Drive, OneDrive, iCloud Drive, or Dropbox folder.
+2. **Default Notes Folder (Inbox):** Untagged notes are saved automatically in `Jotilla-MD/Inbox` (customizable to any folder inside your Cloud Drive).
+3. **Link `#tags` to Folders:** In **Tag Folders**, map a tag (e.g. `#work` or `#client-a`) to any folder:
+   - **Blue cloud / `Cloud`:** Inside your Cloud Drive — synced automatically between your Mac and Windows PC.
+   - **Orange icon / `Local`:** Outside your Cloud Drive — kept strictly local on that device.
+   - If you connect your Cloud Drive later, **Move to Cloud** promotes local folders inside your Cloud Drive with one click.
 
-| Action | Windows | macOS |
+---
+
+## Keyboard Shortcuts
+
+Click the **`?`** button in any note's title bar to view shortcuts at any time.
+
+| Action | macOS | Windows |
 |---|---|---|
-| New note (global) | **Ctrl + Alt + +** | **Ctrl + Option + Cmd + N** |
-| Open note explorer | **Ctrl + E** | **Cmd + E** |
-| Search notes and tags | **Ctrl + Shift + F** | **Cmd + F** |
-| Turn `#Title` into a title | **Shift + Enter** | **Shift + Enter** |
-| Start a checklist after `*` | **Shift + Enter**; **Enter** continues it | **Shift + Enter**; **Enter** continues it |
-| Bold, italic, underline | **Ctrl + B / I / U** | **Cmd + B / I / U** |
-| Strikethrough | **Ctrl + Shift + X** | **Cmd + Shift + X** |
-| Undo / redo | **Ctrl + Z / Y** | **Cmd + Z / Cmd + Shift + Z** |
-| Resize note, or selected text | **Ctrl + + / −**, **Ctrl + wheel** or pinch | **Cmd + + / −**, **Cmd + wheel** or pinch |
-| Edit tags | **Ctrl + T** | **Cmd + T** |
+| New note (global) | **Ctrl + Option + Cmd + N** | **Ctrl + Alt + +** |
+| New note (in app) | **Cmd + N** | **Ctrl + N** |
+| Open Note Explorer | **Cmd + E** | **Ctrl + E** |
+| Search notes & tags | **Cmd + F** | **Ctrl + Shift + F** |
+| Sync & Folders | **Cmd + ,** | **Ctrl + ,** |
+| Edit tags | **Cmd + T** | **Ctrl + T** |
+| Assign calendar day | **Cmd + D** | **Ctrl + D** |
+| Color palette (80 palettes) | **Cmd + P** / right-click text | Right-click text |
+| Bold / Italic / Underline | **Cmd + B / I / U** | **Ctrl + B / I / U** |
+| Strikethrough | **Cmd + Shift + X** | **Ctrl + Shift + X** |
+| Headings 1 / 2 / 3 / Body | **Cmd + 1 / 2 / 3 / 0** | **Ctrl + 1 / 2 / 3 / 0** |
+| Toggle checklist | **Cmd + L** | **Ctrl + L** |
+| Resize note / font size | **Cmd + + / −** or **Cmd + wheel** | **Ctrl + + / −** or **Ctrl + wheel** |
+| Reload external edits | **Cmd + R** | **F5** |
 
-Drag the bar to move; double-click its title to rename. **− / □** folds or expands; **×** closes and keeps the note in the archive. Resizing preserves visible content.
+---
 
-Open notes return to their saved positions, sizes and folded state, with their title bars kept reachable if a monitor is disconnected.
+## Building from Source
 
-On Windows, right-click a note's bar and choose **Scrollable text** to allow longer
-text with vertical scrolling and no visible scroll bar. Use the mouse wheel,
-Page Up/Down or Ctrl+Home/End. Apply it to this note, or also make it the default
-for new notes. Both choices survive restart; other existing notes keep their mode.
+Both platforms share a pure **C17** core (`src/core/`) with zero external runtime dependencies.
 
-Click the note's **calendar icon** to assign, change or remove its day. The square calendar button beside **Archive** switches to the year view: circled days open a note, or a compact title list when several share the day. Type a year directly in either calendar. In day lists, **↑ / ↓**, **Page Up / Down**, **Home / End** navigate, **Enter** opens and **Esc** returns. Search also filters calendar notes.
+### macOS (macOS 13+, Apple Silicon / Intel)
 
-Right-click the text for [80 color palettes](docs/palettes.md); select text first to color just that selection. **← / →** browse, click applies, **★** applies a favorite to this note and new notes, including after restart. Right-click the bar for more options.
+Requires Xcode Command Line Tools (`xcrun clang`).
 
-Search by text or tags: `#work`, `"release plan"`, or `-#` for untagged notes. **F5** reloads external edits. Double-click the tray or menu bar icon to open the explorer, single-click to recall the last used note (or the explorer if it is unavailable). Create notes with the global shortcut or **New note** in the icon’s right-click menu. The last-note identity is saved with the session, independently for each archive.
+```sh
+make              # Build build/macos/<arch>/Jotilla MD.app
+make test-core    # Run C17 core unit tests (md_doc, md_format, config_routes)
+make test         # Run macOS store, watcher, and sync tests
+make ui-test      # Run native AppKit UI tests
+make analyze      # Run Clang Static Analyzer
+make smoke-test   # Launch portable smoke test
+make package      # Build universal .pkg and portable .zip in dist/macos/
+```
 
-| Notes and shortcuts | Archive and calendar |
-|---|---|
-| ![Note editing walkthrough](docs/screenshots/notes-demo.gif) | ![Archive and calendar walkthrough](docs/screenshots/browser-demo.gif) |
+### Windows (Windows 10/11, x64)
 
-Notes save as UTF-8 text in the archive folder. Empty notes stay unsaved. **Archive** moves or switches folders; back up the whole folder, including `notes.ini` and RTF files. Updates and uninstall preserve your notes.
+Requires Visual Studio Build Tools with C/C++ and the Windows SDK.
 
-## Why Jotilla?
+```cmd
+build.cmd             :: Build dist\Jotilla-MD.exe and dist\Jotilla-MD-Setup-x64.exe
+build.cmd test        :: Run C17 core + Windows M7a/M7b + setup + calendar tests
+build.cmd analyze     :: Run MSVC /W4 /WX /analyze static analysis
+```
 
-The name brings together three ideas:
+---
 
-- **Jota** recalls [iota](https://www.treccani.it/vocabolario/iota1/), the Greek letter ι in the logo and a word for a tiny amount: small thoughts, kept in a small app.
-- **Jotting** is English for a brief note. To [jot something down](https://dictionary.cambridge.org/dictionary/english/jot) is to write it quickly before you forget it.
-- **Postilla** is Italian for a [short annotation or added comment](https://www.treccani.it/vocabolario/postilla/), often written in a text's margin. It supplies the double **l** and the idea of a note alongside what you are doing.
+## License & Credits
 
-## Source and builds
+Licensed under the **MIT License** — see [LICENSE](LICENSE).
 
-| Platform | Branch | Build, installation and data |
-|---|---|---|
-| Windows | [`windows`](https://github.com/GarauGarau/Jotilla/tree/windows) · default | [Windows guide](docs/windows.md) |
-| macOS | [`macos`](https://github.com/GarauGarau/Jotilla/tree/macos) | [macOS guide](https://github.com/GarauGarau/Jotilla/blob/macos/docs/macos.md) · [Feature coverage and validation](https://github.com/GarauGarau/Jotilla/blob/macos/docs/macos-validation.md) |
-
-The website lives on its own [`gh-pages` branch](https://github.com/GarauGarau/Jotilla/tree/gh-pages), with [source and publishing instructions](https://github.com/GarauGarau/Jotilla/blob/gh-pages/README.md).
-
-[Performance measurements](docs/performance.md).
-
-`tools/capture.ps1` regenerates the real-app screenshots and GIFs using ImageMagick and local artwork (`-BackgroundRoot`). Backgrounds: Birmingham Museums Trust — *Sundown, Loch Rannoch*, *February Fill Dyke* and *Walton-on-the-Naze*.
+- Original project: **[GarauGarau/Jotilla](https://github.com/GarauGarau/Jotilla)** — Copyright (c) 2026 **Alessio Garau**.
+- `Jotilla MD` preserves the original MIT license and attribution while extending the codebase with Markdown + YAML frontmatter storage, cross-platform Cloud Drive sync, tag folder routing, native file watchers, Pin on top, and the shortcuts hint overlay.

@@ -225,7 +225,7 @@ static void calendar_open_day(Archive *archive, unsigned date) {
     if (!count) return;
     if (count == 1) {
         if (!archive->actions.open(archive->entries[archive->day_entries[first]].id)) {
-            MessageBoxW(archive->window, L"This note could not be opened.", L"Jotilla", MB_OK | MB_ICONERROR);
+            MessageBoxW(archive->window, L"This note could not be opened.", L"Jotilla MD", MB_OK | MB_ICONERROR);
         }
         return;
     }
@@ -248,7 +248,7 @@ static void calendar_open_day(Archive *archive, unsigned date) {
     anchor.y = rect.bottom;
     ClientToScreen(archive->calendar, &anchor);
     if (!calendar_list(archive->window, anchor, date, items, count, archive->actions.open)) {
-        MessageBoxW(archive->window, L"The day's notes could not be displayed.", L"Jotilla", MB_OK | MB_ICONERROR);
+        MessageBoxW(archive->window, L"The day's notes could not be displayed.", L"Jotilla MD", MB_OK | MB_ICONERROR);
     }
 }
 
@@ -789,7 +789,7 @@ static void calendar_mode(Archive *archive, BOOL enabled) {
     if (enabled && !archive->calendar) {
         archive->calendar = calendar_create(archive->window, CALENDAR_VIEW);
         if (!archive->calendar) {
-            MessageBoxW(archive->window, L"The calendar could not be opened.", L"Jotilla", MB_OK | MB_ICONERROR);
+            MessageBoxW(archive->window, L"The calendar could not be opened.", L"Jotilla MD", MB_OK | MB_ICONERROR);
             return;
         }
         SetWindowSubclass(archive->calendar, archive_input_proc, 1, (DWORD_PTR)archive);
@@ -864,7 +864,7 @@ static void open_archive_item(Archive *archive, int row) {
     if (row >= 0 && row < archive->visible) {
         int idx = row_entry_index(archive, row);
         if (!archive->actions.open(archive->entries[idx].id)) {
-            MessageBoxW(archive->window, L"This note could not be opened.", L"Jotilla", MB_OK | MB_ICONERROR);
+            MessageBoxW(archive->window, L"This note could not be opened.", L"Jotilla MD", MB_OK | MB_ICONERROR);
         }
     }
 }
@@ -874,14 +874,14 @@ static void delete_archive_selection(Archive *archive) {
     wchar_t message[128];
     if (!count) return;
     swprintf_s(message, 128, L"Delete %d selected note%s from the archive?", count, count == 1 ? L"" : L"s");
-    if (MessageBoxW(archive->window, message, L"Jotilla", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return;
+    if (MessageBoxW(archive->window, message, L"Jotilla MD", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return;
     while ((row = ListView_GetNextItem(archive->list, row, LVNI_SELECTED)) >= 0) {
         int idx = row_entry_index(archive, row);
         if (!archive->actions.remove(archive->entries[idx].id)) ++failures;
     }
     if (!refresh_archive(archive, FALSE, FALSE) || failures) {
         MessageBoxW(archive->window, L"Some notes could not be deleted. Check that their files are writable.",
-                    L"Jotilla", MB_OK | MB_ICONERROR);
+                    L"Jotilla MD", MB_OK | MB_ICONERROR);
     }
 }
 
@@ -1371,7 +1371,7 @@ static LRESULT CALLBACK archive_proc(HWND window, UINT message, WPARAM wparam, L
             if (key == VK_RETURN) open_archive_item(archive, ListView_GetNextItem(archive->list, -1, LVNI_FOCUSED));
             if (key == VK_DELETE) delete_archive_selection(archive);
             if (key == VK_F5 && !refresh_archive(archive, TRUE, TRUE))
-                MessageBoxW(window, L"The archive could not be refreshed.", L"Jotilla", MB_OK | MB_ICONERROR);
+                MessageBoxW(window, L"The archive could not be refreshed.", L"Jotilla MD", MB_OK | MB_ICONERROR);
             if (key == 'N' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_SHIFT) >= 0) {
                 if (archive->actions.create_note) archive->actions.create_note();
             }

@@ -49,17 +49,20 @@ static void emptyArchives(void) {
 }
 static void brandingProfiles(void) {
     NSURL *support=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
-    NSURL *current=[support URLByAppendingPathComponent:@"Jotilla" isDirectory:YES];
-    NSURL *previous=[support URLByAppendingPathComponent:@"Jotila" isDirectory:YES];
-    NSURL *config=[previous URLByAppendingPathComponent:@"archive.path"];
+    NSURL *current=[support URLByAppendingPathComponent:@"Jotilla-MD" isDirectory:YES];
+    NSURL *prevJotilla=[support URLByAppendingPathComponent:@"Jotilla" isDirectory:YES];
+    NSURL *olderJotila=[support URLByAppendingPathComponent:@"Jotila" isDirectory:YES];
+    NSURL *config=[olderJotila URLByAppendingPathComponent:@"archive.path"];
     NSFileManager *files=NSFileManager.defaultManager; NSError *error=nil;
     require([JNProfileRoot(support) isEqual:current],"fresh installations use the new brand's profile");
-    require([files createDirectoryAtURL:previous withIntermediateDirectories:YES attributes:nil error:&error],"create previous-brand profile fixture");
+    require([files createDirectoryAtURL:olderJotila withIntermediateDirectories:YES attributes:nil error:&error],"create older-brand profile fixture");
     NSData *saved=[@"/Volumes/Disconnected/notes" dataUsingEncoding:NSUTF8StringEncoding];
     require(JNWrite(saved,config,&error),"remember a disconnected archive in the old profile");
-    require([JNProfileRoot(support) isEqual:previous] && [[NSData dataWithContentsOfURL:config] isEqual:saved],
+    require([JNProfileRoot(support) isEqual:olderJotila] && [[NSData dataWithContentsOfURL:config] isEqual:saved],
             "renaming preserves the existing archive preference even when its drive is disconnected");
     require(![files fileExistsAtPath:current.path],"discovering an old profile does not create a replacement");
+    require([files createDirectoryAtURL:prevJotilla withIntermediateDirectories:YES attributes:nil error:&error],"create previous Jotilla profile");
+    require([JNProfileRoot(support) isEqual:prevJotilla],"Jotilla profile takes priority over Jotila");
     require([files createDirectoryAtURL:current withIntermediateDirectories:YES attributes:nil error:&error],"create explicit new-brand profile");
     require([JNProfileRoot(support) isEqual:current],"an explicit new-brand profile takes priority");
     require([files removeItemAtURL:support error:&error],"remove private branding fixtures");
@@ -124,11 +127,11 @@ static void routingAndDualConfigChecks(void) {
     JNStore *store=[[JNStore alloc] initWithLocalConfigURL:cfg1 fallbackDirectory:fallback1 error:&error];
     require(store!=nil,"init store with local_config.json");
 
-    /* First-device sync_root onboarding creates routes.json and Jotilla/Inbox */
+    /* First-device sync_root onboarding creates Jotilla-MD/routes.json and Jotilla-MD/Inbox */
     BOOL detected=YES;
     require([store setSyncRoot:syncRoot detectedExistingRoutes:&detected error:&error] && !detected,"first device creates fresh routes.json");
-    NSURL *routesFile=[syncRoot URLByAppendingPathComponent:@"Jotilla/routes.json"];
-    NSURL *inboxDir=[syncRoot URLByAppendingPathComponent:@"Jotilla/Inbox" isDirectory:YES];
+    NSURL *routesFile=[syncRoot URLByAppendingPathComponent:@"Jotilla-MD/routes.json"];
+    NSURL *inboxDir=[syncRoot URLByAppendingPathComponent:@"Jotilla-MD/Inbox" isDirectory:YES];
     require([fm fileExistsAtPath:routesFile.path] && [fm fileExistsAtPath:inboxDir.path],"routes.json and default Inbox created");
 
     /* Classify & assign shared route inside sync_root vs local route outside sync_root */
@@ -320,7 +323,7 @@ static void watcherAndSyncConflictChecks(void) {
     require([store assignTag:@"cliente-a" toFolderURL:clientADir outOrigin:NULL error:&error],"assign #cliente-a");
 
     /* 1. Hidden temp file atomic JNWrite leaves no .jotilla-tmp.* files */
-    NSURL *inboxDir=[syncRoot URLByAppendingPathComponent:@"Jotilla/Inbox" isDirectory:YES];
+    NSURL *inboxDir=[syncRoot URLByAppendingPathComponent:@"Jotilla-MD/Inbox" isDirectory:YES];
     JNRecord *note=[store newRecord];
     note.title=@"Watcher Base";
     require([store save:note text:rich(@"Contenuto base") error:&error],"save base note");
@@ -396,8 +399,8 @@ static void watcherAndSyncConflictChecks(void) {
     require(![store.records containsObject:note],"discardConflictedDeletedRecord removes record");
 
     /* 7. External routes.json update adding #cliente-b + note */
-    NSURL *routesFile=[syncRoot URLByAppendingPathComponent:@"Jotilla/routes.json"];
-    NSString *newRoutes=@"{\n  \"default\": \"Jotilla/Inbox\",\n  \"routes\": {\n    \"cliente-a\": \"Clienti/ClienteA/_notes\",\n    \"cliente-b\": \"Clienti/ClienteB/_notes\"\n  }\n}\n";
+    NSURL *routesFile=[syncRoot URLByAppendingPathComponent:@"Jotilla-MD/routes.json"];
+    NSString *newRoutes=@"{\n  \"default\": \"Jotilla-MD/Inbox\",\n  \"routes\": {\n    \"cliente-a\": \"Clienti/ClienteA/_notes\",\n    \"cliente-b\": \"Clienti/ClienteB/_notes\"\n  }\n}\n";
     require(JNWrite([newRoutes dataUsingEncoding:NSUTF8StringEncoding],routesFile,&error),"update routes.json externally");
     NSURL *bFile=[clientBDir URLByAppendingPathComponent:@"b-note.md"];
     require(JNWrite([@"# Nota Cliente B\nContenuto B\n" dataUsingEncoding:NSUTF8StringEncoding],bFile,&error),"write note in newly added route folder");
@@ -950,6 +953,35 @@ int main(void) { @autoreleasepool {
         require(window.window.frame.size.height==32,"folded title bar height"); [window fold:nil];
         require(fabs(window.window.frame.size.height-height)<1,"expand restores height");
         require([window flush:&error],"empty note layout does not create archive content");
+        /* M8: legacy Jotilla/routes.json fallback + first-launch Welcome note idempotency */
+        {
+            NSFileManager *fm = NSFileManager.defaultManager;
+            NSURL *m8Root = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+            NSURL *legacyDrive = [m8Root URLByAppendingPathComponent:@"LegacyDrive" isDirectory:YES];
+            NSURL *legacyJot = [legacyDrive URLByAppendingPathComponent:@"Jotilla" isDirectory:YES];
+            NSURL *legacyRoutes = [legacyJot URLByAppendingPathComponent:@"routes.json"];
+            NSURL *m8Cfg = [m8Root URLByAppendingPathComponent:@"local_config.json"];
+            NSURL *m8Fb = [m8Root URLByAppendingPathComponent:@"fb" isDirectory:YES];
+            require([fm createDirectoryAtURL:legacyJot withIntermediateDirectories:YES attributes:nil error:&error],"create legacy Jotilla dir");
+            NSString *oldRoutes = @"{\"default\":\"Jotilla/Inbox\",\"routes\":{\"legacy\":\"OldFolder\"}}\n";
+            require(JNWrite([oldRoutes dataUsingEncoding:NSUTF8StringEncoding], legacyRoutes, &error),"write legacy Jotilla/routes.json");
+            JNStore *legacyStore = [[JNStore alloc] initWithLocalConfigURL:m8Cfg fallbackDirectory:m8Fb error:&error];
+            require(legacyStore != nil,"init store for legacy fallback");
+            BOOL detectedLegacy = NO;
+            require([legacyStore setSyncRoot:legacyDrive detectedExistingRoutes:&detectedLegacy error:&error] && detectedLegacy,"detect legacy Jotilla/routes.json");
+            require([legacyStore.routesFileURL.path hasSuffix:@"/Jotilla/routes.json"],"uses legacy Jotilla/routes.json when Jotilla-MD/routes.json is absent");
+
+            JNApp *welcomeApp = [JNApp new];
+            welcomeApp.store = legacyStore;
+            require([welcomeApp createWelcomeNoteIfNeeded],"creates Welcome note on clean empty store");
+            require(legacyStore.records.count == 1 && [legacyStore.records.firstObject.title isEqualToString:@"Welcome to Jotilla MD"],"Welcome note saved in Inbox");
+            require(![welcomeApp createWelcomeNoteIfNeeded],"Welcome note is idempotent when notes exist");
+            require([legacyStore remove:legacyStore.records.firstObject error:&error],"delete Welcome note");
+            require(![welcomeApp createWelcomeNoteIfNeeded],"Welcome note is not recreated after deletion");
+            welcomeApp = nil;
+            legacyStore = nil;
+            require([fm removeItemAtURL:m8Root error:&error],"remove M8 test fixture");
+        }
         [browser.window orderOut:nil]; browser=nil;
         [window.window orderOut:nil]; window=nil; app=nil; store=nil;
         require([NSFileManager.defaultManager removeItemAtURL:root error:&error],"remove isolated test directory");

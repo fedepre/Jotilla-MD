@@ -15,5 +15,7 @@ HRESULT settings_pick_folder(HWND owner, const wchar_t *initial, const wchar_t *
 HWND settings_show(HWND owner, Store *store, const SettingsActions *actions);
 void settings_refresh(void);
 void settings_close(void);
+HWND settings_show_about(HWND owner);
+void settings_close_about(void);
 
 #endif /* JOTILLA_SETTINGS_H */

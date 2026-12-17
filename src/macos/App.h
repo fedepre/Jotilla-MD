@@ -80,6 +80,8 @@ FOUNDATION_EXPORT NSRect JNConstrainFrame(NSRect frame, NSRect visible);
 - (void)search:(nullable id)sender;
 - (void)chooseArchive:(nullable id)sender;
 - (void)showSettings:(nullable id)sender;
+- (void)showAbout:(nullable id)sender;
+- (BOOL)createWelcomeNoteIfNeeded;
 - (BOOL)applySyncRoot:(nullable NSURL *)syncRootURL error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)applySyncRoot:(nullable NSURL *)syncRootURL
     detectedExistingRoutes:(nullable BOOL *)outDetected

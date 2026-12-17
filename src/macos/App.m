@@ -1,4 +1,5 @@
 #import "App.h"
+#import "MarkdownBridge.h"
 #import "Settings.h"
 #import "Watcher.h"
 #import <Carbon/Carbon.h>
@@ -18,7 +19,7 @@ static NSImage *statusIcon(void) {
         [iota curveToPoint:NSMakePoint(12,5.5) controlPoint1:NSMakePoint(9,3.5) controlPoint2:NSMakePoint(11.5,3.5)]; [iota stroke];
         return YES;
     }];
-    image.template=YES; image.accessibilityDescription=@"Jotilla notes"; return image;
+    image.template=YES; image.accessibilityDescription=@"Jotilla MD notes"; return image;
 }
 
 static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *context) {
@@ -30,6 +31,7 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     NSStatusItem *_status;
     JNBrowser *_browser;
     JNSettings *_settings;
+    NSWindow *_aboutWindow;
     EventHotKeyRef _hotkey, _hotkeyPlus, _hotkeyShiftPlus;
     EventHandlerRef _handler;
     BOOL _launched, _quitting;
@@ -143,14 +145,14 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
         if (!self.store) { JNError(error); [NSApp terminate:nil]; return; }
         if (!hasLocalConfig && !saved.length && !self.startup) {
             NSAlert *onboarding=[NSAlert new];
-            onboarding.messageText=@"Set up your Cloud Sync folder";
-            onboarding.informativeText=@"Choose your Google Drive, OneDrive, or iCloud Drive folder to sync notes and tag routes across devices, or keep notes local on this Mac.";
-            [onboarding addButtonWithTitle:@"Choose Sync Folder…"];
-            [onboarding addButtonWithTitle:@"Use Local Default"];
+            onboarding.messageText=@"Welcome to Jotilla MD";
+            onboarding.informativeText=@"Choose your Cloud Drive folder (Google Drive, OneDrive, or iCloud Drive) to sync Markdown notes and tag folders across your devices, or start with a local folder on this Mac.";
+            [onboarding addButtonWithTitle:@"Choose Cloud Folder…"];
+            [onboarding addButtonWithTitle:@"Use Local Folder"];
             if ([onboarding runModal]==NSAlertFirstButtonReturn) {
                 NSOpenPanel *panel=[NSOpenPanel openPanel]; panel.canChooseDirectories=YES; panel.canChooseFiles=NO;
                 panel.canCreateDirectories=YES; panel.treatsFilePackagesAsDirectories=YES;
-                panel.message=@"Select your Cloud Sync root folder (e.g. Google Drive, OneDrive, or iCloud Drive).";
+                panel.message=@"Select your Cloud Drive folder (e.g. Google Drive, OneDrive, or iCloud Drive).";
                 if ([panel runModal]==NSModalResponseOK && panel.URL) {
                     BOOL detected=NO;
                     if (![self.store setSyncRoot:panel.URL detectedExistingRoutes:&detected error:&error]) JNError(error);
@@ -174,6 +176,9 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     RegisterEventHotKey(kVK_ANSI_Equal,controlKey|optionKey,(EventHotKeyID){0x4a6f746c,2},GetApplicationEventTarget(),0,&_hotkeyPlus);
     RegisterEventHotKey(kVK_ANSI_Equal,controlKey|optionKey|shiftKey,(EventHotKeyID){0x4a6f746c,3},GetApplicationEventTarget(),0,&_hotkeyShiftPlus);
     if (status!=noErr) NSLog(@"Jotilla: global shortcut unavailable (%d); use the menu bar item.",(int)status);
+    if (!self.startup && !self.portable && !self.initialDirectory) {
+        [self createWelcomeNoteIfNeeded];
+    }
     /* Restoring an existing session never activates the app or creates a note. */
     [self restore]; _launched=YES;
     if (!self.startup) {
@@ -195,13 +200,13 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
 }
 - (void)installMenu {
     NSMenu *main=[NSMenu new], *appMenu=[NSMenu new], *file=[NSMenu new], *edit=[NSMenu new], *format=[NSMenu new];
-    NSArray *menus=@[appMenu,file,edit,format]; NSArray *titles=@[@"Jotilla",@"File",@"Edit",@"Format"];
+    NSArray *menus=@[appMenu,file,edit,format]; NSArray *titles=@[@"Jotilla MD",@"File",@"Edit",@"Format"];
     for (NSUInteger i=0;i<menus.count;++i) [main addItemWithTitle:titles[i] action:nil keyEquivalent:@""].submenu=menus[i];
-    [appMenu addItemWithTitle:@"About Jotilla" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    NSMenuItem *about=[appMenu addItemWithTitle:@"About Jotilla MD" action:@selector(showAbout:) keyEquivalent:@""]; about.target=self;
     NSMenuItem *prefs=[appMenu addItemWithTitle:@"Sync & Folders…" action:@selector(showSettings:) keyEquivalent:@","]; prefs.target=self;
     NSMenuItem *login=[appMenu addItemWithTitle:@"Start at login" action:@selector(toggleLogin:) keyEquivalent:@""]; login.target=self;
     login.state=SMAppService.mainAppService.status==SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
-    [appMenu addItem:NSMenuItem.separatorItem]; [appMenu addItemWithTitle:@"Quit Jotilla" action:@selector(terminate:) keyEquivalent:@"q"];
+    [appMenu addItem:NSMenuItem.separatorItem]; [appMenu addItemWithTitle:@"Quit Jotilla MD" action:@selector(terminate:) keyEquivalent:@"q"];
     NSArray *commands=@[@"New note",@"Note explorer",@"Search notes",@"Open archive…",@"Sync & Folders…",@"Reload external edits"];
     NSArray *keys=@[@"n",@"e",@"f",@"o",@"",@"r"];
     SEL actions[]={@selector(newNote:),@selector(browse:),@selector(search:),@selector(chooseArchive:),@selector(showSettings:),@selector(reload:)};
@@ -230,8 +235,10 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     _status=[NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     _status.autosaveName=@"JotilaMenuBar"; _status.visible=YES; /* Stable menu-bar position preference. */
     _status.button.title=@""; _status.button.image=statusIcon(); _status.button.imagePosition=NSImageOnly;
-    _status.button.toolTip=@"Jotilla — last note; double-click for explorer"; [_status.button setAccessibilityLabel:@"Jotilla notes"];
-    NSMenu *tray=[file copy]; [tray addItem:NSMenuItem.separatorItem]; [tray addItemWithTitle:@"Quit Jotilla" action:@selector(terminate:) keyEquivalent:@"q"]; _tray=tray;
+    _status.button.toolTip=@"Jotilla MD — last note; double-click for explorer"; [_status.button setAccessibilityLabel:@"Jotilla MD notes"];
+    NSMenu *tray=[file copy]; [tray addItem:NSMenuItem.separatorItem];
+    NSMenuItem *trayAbout=[tray addItemWithTitle:@"About Jotilla MD…" action:@selector(showAbout:) keyEquivalent:@""]; trayAbout.target=self;
+    [tray addItemWithTitle:@"Quit Jotilla MD" action:@selector(terminate:) keyEquivalent:@"q"]; _tray=tray;
     _status.button.target=self; _status.button.action=@selector(statusClicked:); [_status.button sendActionOn:NSEventMaskLeftMouseUp|NSEventMaskRightMouseUp];
 }
 - (void)statusClicked:(id)sender {
@@ -478,6 +485,142 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     (void)sender; NSError *error=nil;
     if (![self flush:&error]) { JNError(error); return NSTerminateCancel; }
     _quitting=YES; return NSTerminateNow;
+}
+- (BOOL)createWelcomeNoteIfNeeded {
+    if (!self.store || self.store.records.count > 0) return NO;
+    if ([self.store.preferences[@"welcome_created"] isEqual:@"1"]) return NO;
+
+    NSString *body =
+        @"# Welcome to Jotilla MD\n"
+        @"\n"
+        @"Your sticky notes are plain **Markdown (.md)** files you own forever.\n"
+        @"\n"
+        @"## Quick Start (3 steps)\n"
+        @"- [ ] **1. Sync across devices:** Open *Sync & Folders* from the menu bar to pick your **Cloud Drive Folder** (Google Drive, OneDrive, or iCloud Drive).\n"
+        @"- [ ] **2. Default Inbox:** New notes are saved automatically in your **Default Notes Folder (Jotilla-MD/Inbox)**.\n"
+        @"- [ ] **3. Tag Folders:** Link a #tag to any folder in *Sync & Folders*. A **blue cloud** means it syncs everywhere; an **orange icon** means it stays local on this Mac.\n"
+        @"\n"
+        @"## Try formatting right here\n"
+        @"Use **bold**, *italic*, ~~strikethrough~~, or click the **?** button in the top bar anytime to see all keyboard shortcuts.\n";
+
+    JNRecord *record = [self.store newRecord];
+    record.title = @"Welcome to Jotilla MD";
+    record.settings[@"palette"] = @(_sessionPalette).stringValue;
+    record.settings[@"color"] = @"0";
+    record.settings[@"open"] = @"1";
+    record.settings[@"scroll"] = @"1";
+    record.settings[@"w"] = @"360";
+    record.settings[@"h"] = @"420";
+
+    NSData *bodyData = [body dataUsingEncoding:NSUTF8StringEncoding];
+    NSAttributedString *attr = JNMarkdownToAttributedString(bodyData.bytes, bodyData.length, JNColor(RGB(34, 30, 26)));
+    if (![self.store save:record text:attr error:NULL]) return NO;
+    self.store.preferences[@"welcome_created"] = @"1";
+    [self.store saveMetadata:NULL];
+    return YES;
+}
+- (void)openUpstreamGitHub:(id)sender {
+    (void)sender;
+    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/GarauGarau/Jotilla"]];
+}
+- (void)closeAbout:(id)sender {
+    (void)sender;
+    [_aboutWindow orderOut:nil];
+}
+- (void)showAbout:(id)sender {
+    (void)sender;
+    if (!_aboutWindow) {
+        NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(260, 220, 520, 440)
+                                                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+        win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        win.title = @"About Jotilla MD";
+        win.releasedWhenClosed = NO;
+
+        NSView *content = [[NSView alloc] initWithFrame:win.contentView.bounds];
+        content.wantsLayer = YES;
+        content.layer.backgroundColor = JNColor(RGB(244, 238, 226)).CGColor;
+        win.contentView = content;
+
+        NSImageView *iconView = [[NSImageView alloc] initWithFrame:NSMakeRect(20, 356, 64, 64)];
+        iconView.image = NSApp.applicationIconImage;
+        iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
+        [content addSubview:iconView];
+
+        NSString *ver = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.10.0";
+        NSTextField *titleLabel = [NSTextField labelWithString:[NSString stringWithFormat:@"Jotilla MD  v%@", ver]];
+        titleLabel.frame = NSMakeRect(98, 394, 400, 24);
+        titleLabel.font = [NSFont boldSystemFontOfSize:18];
+        titleLabel.textColor = JNColor(RGB(34, 30, 26));
+        [content addSubview:titleLabel];
+
+        NSTextField *subLabel = [NSTextField labelWithString:@"Markdown sticky notes with Cloud Drive sync & tag folders"];
+        subLabel.frame = NSMakeRect(98, 372, 400, 18);
+        subLabel.font = [NSFont systemFontOfSize:12];
+        subLabel.textColor = JNColor(RGB(82, 74, 64));
+        [content addSubview:subLabel];
+
+        NSTextField *creditLabel = [NSTextField wrappingLabelWithString:
+            @"Open-source (MIT) fork of GarauGarau/Jotilla by Alessio Garau. "
+            @"Built with gratitude on top of the original Jotilla architecture."];
+        creditLabel.frame = NSMakeRect(98, 336, 400, 32);
+        creditLabel.font = [NSFont systemFontOfSize:11];
+        creditLabel.textColor = JNColor(RGB(96, 88, 76));
+        [content addSubview:creditLabel];
+
+        NSTextField *licHdr = [NSTextField labelWithString:@"MIT License"];
+        licHdr.frame = NSMakeRect(20, 310, 480, 16);
+        licHdr.font = [NSFont boldSystemFontOfSize:11];
+        licHdr.textColor = JNColor(RGB(58, 52, 43));
+        [content addSubview:licHdr];
+
+        NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(20, 56, 480, 248)];
+        scroll.hasVerticalScroller = YES;
+        scroll.borderType = NSBezelBorder;
+
+        NSTextView *tv = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 464, 248)];
+        tv.editable = NO;
+        tv.selectable = YES;
+        tv.font = [NSFont monospacedSystemFontOfSize:10.5 weight:NSFontWeightRegular];
+        tv.textColor = JNColor(RGB(42, 38, 34));
+        tv.backgroundColor = [NSColor whiteColor];
+        tv.textContainerInset = NSMakeSize(8, 8);
+        tv.string =
+            @"MIT License\n\n"
+            @"Copyright (c) 2026 Alessio Garau\n\n"
+            @"Permission is hereby granted, free of charge, to any person obtaining a copy "
+            @"of this software and associated documentation files (the \"Software\"), to deal "
+            @"in the Software without restriction, including without limitation the rights "
+            @"to use, copy, modify, merge, publish, distribute, sublicense, and/or sell "
+            @"copies of the Software, and to permit persons to whom the Software is "
+            @"furnished to do so, subject to the following conditions:\n\n"
+            @"The above copyright notice and this permission notice shall be included in all "
+            @"copies or substantial portions of the Software.\n\n"
+            @"THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR "
+            @"IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, "
+            @"FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE "
+            @"AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER "
+            @"LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, "
+            @"OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE "
+            @"SOFTWARE.";
+        scroll.documentView = tv;
+        [content addSubview:scroll];
+
+        NSButton *upstreamBtn = [NSButton buttonWithTitle:@"Original Jotilla on GitHub" target:self action:@selector(openUpstreamGitHub:)];
+        upstreamBtn.frame = NSMakeRect(20, 14, 196, 28);
+        [content addSubview:upstreamBtn];
+
+        NSButton *closeBtn = [NSButton buttonWithTitle:@"Close" target:self action:@selector(closeAbout:)];
+        closeBtn.frame = NSMakeRect(420, 14, 80, 28);
+        closeBtn.keyEquivalent = @"\r";
+        [content addSubview:closeBtn];
+
+        [win setFrame:JNConstrainFrame(win.frame, NSScreen.mainScreen.visibleFrame) display:NO];
+        _aboutWindow = win;
+    }
+    JNActivate();
+    [_aboutWindow makeKeyAndOrderFront:nil];
 }
 - (void)applicationWillTerminate:(NSNotification *)notification {
     (void)notification; (void)_quitting;

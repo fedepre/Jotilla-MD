@@ -404,7 +404,7 @@ static void routingAndSettingsUIChecks(void) {
     JNNote *note=app.notes.allValues.firstObject;
     [note.editor insertText:@"Contratto Acme" replacementRange:NSMakeRange(0,0)];
     check([note flush:&error],"save note to Inbox");
-    NSURL *inboxFile=[[syncRoot URLByAppendingPathComponent:@"Jotilla/Inbox" isDirectory:YES] URLByAppendingPathComponent:note.record.filename];
+    NSURL *inboxFile=[[syncRoot URLByAppendingPathComponent:@"Jotilla-MD/Inbox" isDirectory:YES] URLByAppendingPathComponent:note.record.filename];
     check([fm fileExistsAtPath:inboxFile.path],"new note created in Inbox");
 
     answerAlert(@"Save",^(NSWindow *w){ NSTokenField *field=(NSTokenField *)findView(w.contentView,NSTokenField.class); field.objectValue=@[@"acme"]; });
@@ -447,7 +447,7 @@ static void routingAndSettingsUIChecks(void) {
     [preNote.editor insertText:@"Nota preesistente" replacementRange:NSMakeRange(0,0)];
     check([preNote flush:&error],"save pre-existing note to Inbox");
     NSUInteger countBefore=app.store.records.count;
-    NSURL *preInboxFile=[[syncRoot URLByAppendingPathComponent:@"Jotilla/Inbox" isDirectory:YES] URLByAppendingPathComponent:preNote.record.filename];
+    NSURL *preInboxFile=[[syncRoot URLByAppendingPathComponent:@"Jotilla-MD/Inbox" isDirectory:YES] URLByAppendingPathComponent:preNote.record.filename];
     check([fm fileExistsAtPath:preInboxFile.path],"pre-existing note saved to Inbox");
 
     check([settings assignTag:@"preexisting" toFolderURL:preDir],"assign #preexisting route while note is already open");
@@ -476,7 +476,7 @@ static void routingAndSettingsUIChecks(void) {
     answerAlert(@"Save",^(NSWindow *w){ NSTokenField *field=(NSTokenField *)findView(w.contentView,NSTokenField.class); field.objectValue=@[@"jotilla-fork"]; });
     [taggedFirst showAtPointer:NO activate:YES];
     check([NSApp.mainMenu performKeyEquivalent:key(taggedFirst.window,@"t",17,NSEventModifierFlagCommand)],"Cmd+T tags note with #jotilla-fork while still in Inbox");
-    NSURL *taggedInboxFile=[[syncRoot URLByAppendingPathComponent:@"Jotilla/Inbox" isDirectory:YES] URLByAppendingPathComponent:taggedFirst.record.filename];
+    NSURL *taggedInboxFile=[[syncRoot URLByAppendingPathComponent:@"Jotilla-MD/Inbox" isDirectory:YES] URLByAppendingPathComponent:taggedFirst.record.filename];
     check([fm fileExistsAtPath:taggedInboxFile.path],"note stays in Inbox before route is configured");
 
     NSUInteger totalBeforeRoute=app.store.records.count;
@@ -600,8 +600,8 @@ static void fileWatcherAndConflictUIChecks(void) {
     check(waitUntil(4.0, ^BOOL { return app.notes[aiRec.identifier]==nil && app.store.records.count==0; }),"clean external delete closes note and removes from store");
 
     /* 7. External routes.json update + new .md in new route folder -> watcher picks up both */
-    NSURL *routesFile=[syncRoot URLByAppendingPathComponent:@"Jotilla/routes.json"];
-    NSString *updatedRoutes=@"{\n  \"default\": \"Jotilla/Inbox\",\n  \"routes\": {\n    \"acme\": \"Clienti/Acme\",\n    \"beta\": \"Clienti/Beta\"\n  }\n}\n";
+    NSURL *routesFile=[syncRoot URLByAppendingPathComponent:@"Jotilla-MD/routes.json"];
+    NSString *updatedRoutes=@"{\n  \"default\": \"Jotilla-MD/Inbox\",\n  \"routes\": {\n    \"acme\": \"Clienti/Acme\",\n    \"beta\": \"Clienti/Beta\"\n  }\n}\n";
     check(JNWrite([updatedRoutes dataUsingEncoding:NSUTF8StringEncoding],routesFile,&error),"update routes.json externally");
     NSURL *betaFile=[betaDir URLByAppendingPathComponent:@"beta-note.md"];
     check(JNWrite([@"# Beta Note\nContenuto beta\n" dataUsingEncoding:NSUTF8StringEncoding],betaFile,&error),"write note in new beta route");

@@ -67,15 +67,15 @@ if /i "%~1"=="storage-profile" goto storageprofile
 if /i "%~1"=="calendar-profile" goto calendarprofile
 if /i "%~1"=="tags-profile" goto tagsprofile
 if /i "%~1"=="test-checked" goto tests
-cl %JOTILLA_CFLAGS% src\jotilla.c /Fo"build\jotilla.obj" /Fe"dist\Jotilla.exe" /link build\jotilla.res /SUBSYSTEM:WINDOWS %JOTILLA_MANIFEST% %JOTILLA_LIBS%
+cl %JOTILLA_CFLAGS% src\jotilla.c /Fo"build\jotilla.obj" /Fe"dist\Jotilla-MD.exe" /link build\jotilla.res /SUBSYSTEM:WINDOWS %JOTILLA_MANIFEST% %JOTILLA_LIBS%
 if not "%errorlevel%"=="0" exit /b 1
 rc /nologo /fo build\setup.res src\setup.rc
 if not "%errorlevel%"=="0" exit /b 1
-cl %JOTILLA_CFLAGS% src\setup.c /Fo"build\setup.obj" /Fe"dist\Jotilla-Setup-x64.exe" /link build\setup.res /SUBSYSTEM:WINDOWS %JOTILLA_MANIFEST% user32.lib shell32.lib ole32.lib uuid.lib advapi32.lib comctl32.lib
+cl %JOTILLA_CFLAGS% src\setup.c /Fo"build\setup.obj" /Fe"dist\Jotilla-MD-Setup-x64.exe" /link build\setup.res /SUBSYSTEM:WINDOWS %JOTILLA_MANIFEST% user32.lib shell32.lib ole32.lib uuid.lib advapi32.lib comctl32.lib
 if not "%errorlevel%"=="0" exit /b 1
 if /i "%~1"=="test" goto tests
 if /i "%~1"=="screenshots" goto screenshots
-echo Ready: %CD%\dist\Jotilla.exe
+echo Ready: %CD%\dist\Jotilla-MD.exe
 exit /b 0
 
 :testcore
@@ -131,7 +131,7 @@ exit /b %errorlevel%
 :profile
 cl %JOTILLA_CFLAGS% tools\profile.c /Fo"build\profile.obj" /Fe"build\profile.exe" /link user32.lib psapi.lib
 if not "%errorlevel%"=="0" exit /b 1
-build\profile.exe "%CD%\dist\Jotilla.exe"
+build\profile.exe "%CD%\dist\Jotilla-MD.exe"
 exit /b %errorlevel%
 
 :searchprofile

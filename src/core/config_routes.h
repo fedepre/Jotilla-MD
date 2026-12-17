@@ -138,8 +138,15 @@ CfgResult cfg_path_resolve(const char *sync_root,
                            CfgPathSep sep,
                            char **out_path);
 
-/* Convenience helper returning <sync_root>/Jotilla/routes.json with sep. */
+#define CFG_DEFAULT_CLOUD_DIR "Jotilla-MD"
+#define CFG_DEFAULT_INBOX_REL "Jotilla-MD/Inbox"
+#define CFG_LEGACY_CLOUD_DIR  "Jotilla"
+
+/* Convenience helper returning <sync_root>/Jotilla-MD/routes.json with sep. */
 CfgResult cfg_routes_file_path(const char *sync_root, CfgPathSep sep, char **out_path);
+
+/* Legacy helper returning <sync_root>/Jotilla/routes.json with sep for backward compatibility. */
+CfgResult cfg_legacy_routes_file_path(const char *sync_root, CfgPathSep sep, char **out_path);
 
 /* Compare two paths after normalization. */
 bool cfg_paths_equal(const char *path_a, const char *path_b, bool case_insensitive);
@@ -221,7 +228,7 @@ void cfg_resolved_route_free(CfgResolvedRoute *r);
 /* Resolve destination folder for a note's ordered tag list:
    1. local_routes > routes.json per tag
    2. First mapped tag in tags[0..tag_count-1] wins
-   3. Fallback to default ("Jotilla/Inbox" when shared->default_dir is unset). */
+   3. Fallback to default ("Jotilla-MD/Inbox" when shared->default_dir is unset). */
 CfgResult cfg_route_resolve(const CfgLocalConfig *local,
                             const CfgSharedRoutes *shared,
                             const char *const *tags,

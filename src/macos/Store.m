@@ -12,15 +12,19 @@
 #include <unistd.h>
 
 static NSString *const kLocalConfigFileName = @"local_config.json";
-static NSString *const kDefaultRelativeInbox = @"Jotilla/Inbox";
+static NSString *const kDefaultRelativeInbox = @"Jotilla-MD/Inbox";
 
 NSURL *JNProfileRoot(NSURL *support) {
-    NSURL *current = [support URLByAppendingPathComponent:@"Jotilla" isDirectory:YES];
-    NSURL *previous = [support URLByAppendingPathComponent:@"Jotila" isDirectory:YES];
+    NSURL *current = [support URLByAppendingPathComponent:@"Jotilla-MD" isDirectory:YES];
+    NSURL *previous = [support URLByAppendingPathComponent:@"Jotilla" isDirectory:YES];
+    NSURL *older = [support URLByAppendingPathComponent:@"Jotila" isDirectory:YES];
     NSFileManager *files = NSFileManager.defaultManager;
     /* Retain an established profile in place, including a disconnected archive
        reference. An explicit new profile always takes priority. */
-    return ![files fileExistsAtPath:current.path] && [files fileExistsAtPath:previous.path] ? previous : current;
+    if ([files fileExistsAtPath:current.path]) return current;
+    if ([files fileExistsAtPath:previous.path]) return previous;
+    if ([files fileExistsAtPath:older.path]) return older;
+    return current;
 }
 
 static NSError *failure(NSString *message) {
@@ -70,13 +74,43 @@ static BOOL isDirectoryAtURL(NSURL *url) {
     return [NSFileManager.defaultManager fileExistsAtPath:url.path isDirectory:&isDir] && isDir;
 }
 
+static BOOL isCloudFolderName(NSString *name) {
+    return [name caseInsensitiveCompare:@"Jotilla-MD"] == NSOrderedSame ||
+           [name caseInsensitiveCompare:@"Jotilla"] == NSOrderedSame;
+}
+
+static NSURL * _Nullable resolveRoutesFileURLForSyncRoot(const char *syncRootUTF8) {
+    if (!syncRootUTF8 || !syncRootUTF8[0]) return nil;
+    char *primaryPath = NULL;
+    if (cfg_routes_file_path(syncRootUTF8, CFG_SEP_POSIX, &primaryPath) != CFG_OK || !primaryPath) {
+        free(primaryPath);
+        return nil;
+    }
+    NSURL *primaryURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:primaryPath] isDirectory:NO];
+    free(primaryPath);
+    if (isRegularFileAtURL(primaryURL)) return primaryURL;
+
+    char *legacyPath = NULL;
+    if (cfg_legacy_routes_file_path(syncRootUTF8, CFG_SEP_POSIX, &legacyPath) == CFG_OK && legacyPath) {
+        NSURL *legacyURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:legacyPath] isDirectory:NO];
+        free(legacyPath);
+        if (isRegularFileAtURL(legacyURL)) return legacyURL;
+    } else {
+        free(legacyPath);
+    }
+    return primaryURL;
+}
+
 static NSURL *resolveEffectiveSyncRootURL(NSURL *pickedURL) {
     NSURL *canon = canonicalFolderURL(pickedURL);
-    NSURL *directRoutes = [[canon URLByAppendingPathComponent:@"Jotilla" isDirectory:YES]
+    NSURL *directMD = [[canon URLByAppendingPathComponent:@"Jotilla-MD" isDirectory:YES]
+                       URLByAppendingPathComponent:@"routes.json" isDirectory:NO];
+    if (isRegularFileAtURL(directMD)) return canon;
+    NSURL *directLegacy = [[canon URLByAppendingPathComponent:@"Jotilla" isDirectory:YES]
                            URLByAppendingPathComponent:@"routes.json" isDirectory:NO];
-    if (isRegularFileAtURL(directRoutes)) return canon;
+    if (isRegularFileAtURL(directLegacy)) return canon;
 
-    if ([canon.lastPathComponent caseInsensitiveCompare:@"Jotilla"] == NSOrderedSame &&
+    if (isCloudFolderName(canon.lastPathComponent) &&
         isRegularFileAtURL([canon URLByAppendingPathComponent:@"routes.json" isDirectory:NO])) {
         NSURL *parent = canonicalFolderURL(canon.URLByDeletingLastPathComponent);
         if (parent.path.length && ![parent.path isEqualToString:canon.path] && isDirectoryAtURL(parent)) {
@@ -86,7 +120,7 @@ static NSURL *resolveEffectiveSyncRootURL(NSURL *pickedURL) {
 
     NSURL *parent = canonicalFolderURL(canon.URLByDeletingLastPathComponent);
     if (parent.path.length && ![parent.path isEqualToString:canon.path] &&
-        [parent.lastPathComponent caseInsensitiveCompare:@"Jotilla"] == NSOrderedSame &&
+        isCloudFolderName(parent.lastPathComponent) &&
         isRegularFileAtURL([parent URLByAppendingPathComponent:@"routes.json" isDirectory:NO])) {
         NSURL *grandparent = canonicalFolderURL(parent.URLByDeletingLastPathComponent);
         if (grandparent.path.length && ![grandparent.path isEqualToString:parent.path] && isDirectoryAtURL(grandparent)) {
@@ -814,15 +848,12 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
         cfg_local_set_sync_root(&localCfg, srURL.path.UTF8String);
         syncRootURL = srURL;
 
-        char *routesPath = NULL;
-        if (cfg_routes_file_path(localCfg.sync_root, CFG_SEP_POSIX, &routesPath) != CFG_OK || !routesPath) {
-            free(routesPath);
+        routesFileURL = resolveRoutesFileURLForSyncRoot(localCfg.sync_root);
+        if (!routesFileURL) {
             cfg_local_free(&localCfg);
             cfg_shared_free(&sharedCfg);
             return fail(error, @"Could not resolve routes.json path.");
         }
-        routesFileURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:routesPath] isDirectory:NO];
-        free(routesPath);
 
         if ([NSFileManager.defaultManager fileExistsAtPath:routesFileURL.path]) {
             routesVersion = version(routesFileURL);
@@ -2069,15 +2100,11 @@ routes_done:;
             return fail(error, cfgErrorMessage(r, @"Could not set sync_root."));
         }
 
-        char *routesPath = NULL;
-        r = cfg_routes_file_path(nextLocal.sync_root, CFG_SEP_POSIX, &routesPath);
-        if (r != CFG_OK || !routesPath) {
-            free(routesPath);
+        NSURL *routesURL = resolveRoutesFileURLForSyncRoot(nextLocal.sync_root);
+        if (!routesURL) {
             cfg_local_free(&nextLocal);
             return fail(error, @"Could not resolve routes.json path.");
         }
-        NSURL *routesURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:routesPath] isDirectory:NO];
-        free(routesPath);
 
         if ([NSFileManager.defaultManager fileExistsAtPath:routesURL.path]) {
             NSData *routesData = [NSData dataWithContentsOfURL:routesURL options:0 error:error];

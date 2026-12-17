@@ -61,6 +61,7 @@
 #define CMD_SCROLL 104
 #define CMD_PIN 105
 #define CMD_SETTINGS 106
+#define CMD_ABOUT 107
 #define CMD_SAVE_NOW 107
 #define CMD_EXPORT_MD 108
 #define CMD_DATE 109
@@ -182,7 +183,7 @@ static void mark_layout_dirty(Note *note) {
 }
 
 static void report_error(HWND owner, const wchar_t *message) {
-    if (!testing) MessageBoxW(owner, message, L"Jotilla", MB_OK | MB_ICONERROR);
+    if (!testing) MessageBoxW(owner, message, L"Jotilla MD", MB_OK | MB_ICONERROR);
 }
 
 static const wchar_t *note_caption(const Note *note) {
@@ -1377,7 +1378,7 @@ static LRESULT CALLBACK edit_proc(HWND window, UINT message, WPARAM wparam, LPAR
         if (note->edit_overflow) {
             MessageBoxW(note->window,
                 L"The pasted text does not fit in this note.\n\nEnlarge the note or paste less text. Your existing text has been kept.",
-                L"Jotilla", MB_OK | MB_ICONINFORMATION);
+                L"Jotilla MD", MB_OK | MB_ICONINFORMATION);
         }
         return result;
     }
@@ -1720,7 +1721,7 @@ static void choose_scrolling(Note *note) {
     dialog.hwndParent = note->window;
     dialog.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
     dialog.dwCommonButtons = TDCBF_CANCEL_BUTTON;
-    dialog.pszWindowTitle = L"Jotilla";
+    dialog.pszWindowTitle = L"Jotilla MD";
     dialog.pszMainInstruction = enabled ? L"Enable scrollable text?" : L"Turn off scrollable text?";
     dialog.pszContent = enabled ? L"Text wraps to the note width and scrolls vertically."
                                 : L"Text will need to fit inside the note. No text will be removed.";
@@ -2337,7 +2338,7 @@ static LRESULT CALLBACK note_proc(HWND window, UINT message, WPARAM wparam, LPAR
         return 0;
     case WM_CLOSE:
         if (note->external_conflict) {
-            report_error(window, L"This note changed outside Jotilla. Use Reload, Keep, or Close in the note banner to resolve the conflict.");
+            report_error(window, L"This note changed outside Jotilla MD. Use Reload, Keep, or Close in the note banner to resolve the conflict.");
             return 0;
         }
         if (!save_note(note) || (note->record.persisted && !save_layout(note, FALSE))) {
@@ -2434,7 +2435,7 @@ static Note *open_note_at(const wchar_t *id, int color, BOOL restore, const POIN
     note->next = notes;
     notes = note;
     window = CreateWindowExW(WS_EX_TOOLWINDOW | (note->pinned ? WS_EX_TOPMOST : 0),
-                             NOTE_CLASS, L"Jotilla",
+                             NOTE_CLASS, L"Jotilla MD",
                              WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN,
                              x, y, width, note->collapsed ? bar_height(note) : height,
                              NULL, NULL, instance, note);
@@ -2587,7 +2588,7 @@ static void tray(BOOL add) {
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = TRAY_MESSAGE;
     data.hIcon = app_icon ? app_icon : LoadIconW(NULL, IDI_APPLICATION);
-    wcscpy_s(data.szTip, 128, L"Jotilla - last note; double-click for explorer; Ctrl+Alt++ for new note");
+    wcscpy_s(data.szTip, 128, L"Jotilla MD - last note; double-click for explorer; Ctrl+Alt++ for new note");
     Shell_NotifyIconW(add ? NIM_ADD : NIM_DELETE, &data);
 }
 
@@ -2837,12 +2838,14 @@ static LRESULT CALLBACK controller_proc(HWND window, UINT message, WPARAM wparam
             AppendMenuW(menu, MF_STRING, NEW_NOTE_MESSAGE, L"New note");
             AppendMenuW(menu, MF_STRING, CMD_SETTINGS, L"Sync & Folders...");
             AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(menu, MF_STRING, CMD_ABOUT, L"About Jotilla MD...");
             AppendMenuW(menu, MF_STRING, EXIT_COMMAND, L"Exit");
             SetForegroundWindow(window);
             command = (UINT)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, NULL);
             if (command == CMD_BROWSE) browse_notes();
             else if (command == NEW_NOTE_MESSAGE) PostMessageW(window, NEW_NOTE_MESSAGE, 0, 0);
             else if (command == CMD_SETTINGS) show_settings(window);
+            else if (command == CMD_ABOUT) settings_show_about(window);
             else if (command == EXIT_COMMAND) PostMessageW(window, WM_CLOSE, 0, 0);
             PostMessageW(window, WM_NULL, 0, 0);
             DestroyMenu(menu);
@@ -2860,13 +2863,14 @@ static LRESULT CALLBACK controller_proc(HWND window, UINT message, WPARAM wparam
         return 0;
     case WM_CLOSE:
         if (!save_all()) {
-            report_error(NULL, L"Some notes could not be saved. Jotilla will stay open.");
+            report_error(NULL, L"Some notes could not be saved. Jotilla MD will stay open.");
             return 0;
         }
         if (app_watcher) {
             watcher_destroy(app_watcher);
             app_watcher = NULL;
         }
+        settings_close_about();
         settings_close();
         archive_close();
         while (notes) destroy_note(notes);
@@ -2922,11 +2926,18 @@ static BOOL resolve_app_paths(wchar_t local_cfg[PATH_CAP], wchar_t fallback_note
         return swprintf_s(local_cfg, PATH_CAP, L"%s\\local_config.json", exe) >= 0 &&
                swprintf_s(fallback_notes, PATH_CAP, L"%s\\notes", exe) >= 0;
     } else {
-        wchar_t appdata[PATH_CAP], local[PATH_CAP];
+        wchar_t appdata[PATH_CAP], local[PATH_CAP], md_cfg[PATH_CAP], old_cfg[PATH_CAP];
         if (FAILED(SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, SHGFP_TYPE_CURRENT, appdata))) return FALSE;
         if (FAILED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, local))) return FALSE;
-        return swprintf_s(local_cfg, PATH_CAP, L"%s\\Jotilla\\local_config.json", appdata) >= 0 &&
-               swprintf_s(fallback_notes, PATH_CAP, L"%s\\Jotilla\\notes", local) >= 0;
+        if (swprintf_s(md_cfg, PATH_CAP, L"%s\\Jotilla-MD\\local_config.json", appdata) < 0 ||
+            swprintf_s(old_cfg, PATH_CAP, L"%s\\Jotilla\\local_config.json", appdata) < 0) return FALSE;
+        if (GetFileAttributesW(md_cfg) == INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW(old_cfg) != INVALID_FILE_ATTRIBUTES) {
+            wcscpy_s(local_cfg, PATH_CAP, old_cfg);
+            return swprintf_s(fallback_notes, PATH_CAP, L"%s\\Jotilla\\notes", local) >= 0;
+        }
+        wcscpy_s(local_cfg, PATH_CAP, md_cfg);
+        return swprintf_s(fallback_notes, PATH_CAP, L"%s\\Jotilla-MD\\notes", local) >= 0;
     }
 }
 
@@ -2934,8 +2945,8 @@ enum { ONBOARD_CHOOSE_SYNC = 1001, ONBOARD_LOCAL_DEFAULT };
 
 static void maybe_run_first_launch_onboarding(void) {
     const TASKDIALOG_BUTTON buttons[] = {
-        {ONBOARD_CHOOSE_SYNC, L"Choose Sync Folder...\nSync notes, tag folders, and known tags across devices via routes.json"},
-        {ONBOARD_LOCAL_DEFAULT, L"Use Local Default\nKeep notes only on this PC for now (you can connect Cloud Sync anytime in Sync & Folders)"}
+        {ONBOARD_CHOOSE_SYNC, L"Choose Cloud Folder...\nSync Markdown notes and tag folders across your PC and Mac"},
+        {ONBOARD_LOCAL_DEFAULT, L"Use Local Folder\nKeep notes only on this PC for now (you can connect Cloud Drive anytime in Sync & Folders)"}
     };
     TASKDIALOGCONFIG dialog = {0};
     INITCOMMONCONTROLSEX icc = {sizeof(icc), ICC_WIN95_CLASSES};
@@ -2945,10 +2956,10 @@ static void maybe_run_first_launch_onboarding(void) {
     InitCommonControlsEx(&icc);
     dialog.cbSize = sizeof(dialog);
     dialog.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION;
-    dialog.pszWindowTitle = L"Jotilla";
-    dialog.pszMainInstruction = L"Set up your Cloud Sync folder";
-    dialog.pszContent = L"Choose your Google Drive, OneDrive, or Dropbox folder to sync notes, tag routes, and tags across devices.\n\n"
-                        L"If you already use Jotilla on another PC or Mac, choosing your sync folder (or its Jotilla folder) will load your existing routes, tags, and notes automatically.";
+    dialog.pszWindowTitle = L"Jotilla MD";
+    dialog.pszMainInstruction = L"Welcome to Jotilla MD";
+    dialog.pszContent = L"Choose your Google Drive, OneDrive, or Dropbox folder to sync Markdown notes and tag folders across your devices.\n\n"
+                        L"If you already use Jotilla MD on another PC or Mac, selecting your Cloud Drive folder loads your existing notes and tag folders automatically.";
     dialog.cButtons = ARRAYSIZE(buttons);
     dialog.pButtons = buttons;
     dialog.nDefaultButton = ONBOARD_CHOOSE_SYNC;
@@ -2958,17 +2969,51 @@ static void maybe_run_first_launch_onboarding(void) {
         wchar_t picked[PATH_CAP];
         HRESULT pick_hr = settings_pick_folder(
             NULL, NULL,
-            L"Select your Cloud Sync root folder (Google Drive, OneDrive, Dropbox)",
-            L"Use Sync Folder", picked);
+            L"Select your Cloud Drive folder (Google Drive, OneDrive, or Dropbox)",
+            L"Use Cloud Folder", picked);
         if (SUCCEEDED(pick_hr)) {
             BOOL detected = FALSE;
             if (!store_set_sync_root(&app_store, picked, &detected)) {
-                report_error(NULL, L"The selected sync folder could not be configured. Check permissions or routes.json syntax.");
+                report_error(NULL, L"The selected Cloud Drive folder could not be configured. Check folder permissions.");
             }
             return;
         }
     }
     store_save_local_config(&app_store);
+}
+
+static void create_welcome_note_if_needed(void) {
+    const char *created;
+    const char *body =
+        "# Welcome to Jotilla MD\n"
+        "\n"
+        "Your sticky notes are plain **Markdown (.md)** files you own forever.\n"
+        "\n"
+        "## Quick Start (3 steps)\n"
+        "- [ ] **1. Sync across devices:** Right-click the tray icon and open *Sync & Folders* to pick your **Cloud Drive Folder** (Google Drive, OneDrive, or Dropbox).\n"
+        "- [ ] **2. Default Inbox:** New notes are saved automatically in your **Default Notes Folder (Jotilla-MD/Inbox)**.\n"
+        "- [ ] **3. Tag Folders:** Link a #tag to any folder in *Sync & Folders*. **Cloud** folders sync everywhere; **Local** folders stay on this PC.\n"
+        "\n"
+        "## Try formatting right here\n"
+        "Use **bold**, *italic*, ~~strikethrough~~, or click the **?** button in the top bar anytime to see all keyboard shortcuts.\n";
+    StoreRecord rec;
+    StoreWindowState ws;
+    if (app_store.record_count > 0) return;
+    created = store_get_app_state(&app_store, "welcome_created");
+    if (created && strcmp(created, "1") == 0) return;
+    memset(&rec, 0, sizeof(rec));
+    if (!store_record_init_new(&app_store, &rec, session_palette, 0)) return;
+    rec.title = _wcsdup(L"Welcome to Jotilla MD");
+    if (store_save_note(&app_store, &rec, body, strlen(body))) {
+        memset(&ws, 0, sizeof(ws));
+        ws.has_open = TRUE; ws.open = TRUE;
+        ws.has_scroll = TRUE; ws.scroll = TRUE;
+        ws.has_geometry = TRUE; ws.x = 120; ws.y = 100; ws.w = 360; ws.h = 420;
+        store_set_window_state(&app_store, rec.id, &ws);
+        store_set_app_state(&app_store, "welcome_created", "1");
+        store_save_local_config(&app_store);
+    }
+    store_record_free_fields(&rec);
 }
 
 int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR command, _In_ int show) {
@@ -3011,7 +3056,7 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
     }
     app_icon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
     if (!register_classes()) { store_free(&app_store); CloseHandle(mutex); return 1; }
-    controller = CreateWindowExW(WS_EX_TOOLWINDOW, APP_CLASS, L"Jotilla", WS_OVERLAPPED,
+    controller = CreateWindowExW(WS_EX_TOOLWINDOW, APP_CLASS, L"Jotilla MD", WS_OVERLAPPED,
                                  0, 0, 0, 0, NULL, NULL, instance, NULL);
     if (!controller) { store_free(&app_store); CloseHandle(mutex); return 1; }
 
@@ -3032,6 +3077,9 @@ int WINAPI wWinMain(_In_ HINSTANCE app, _In_opt_ HINSTANCE previous, _In_ PWSTR 
     tray(TRUE);
     app_watcher = watcher_create(controller, WATCHER_NOTIFY_MESSAGE);
     update_watcher();
+    if (!startup) {
+        create_welcome_note_if_needed();
+    }
     startup_restore = startup;
     if (!restore_notes()) {
         report_error(NULL, L"Some notes could not be opened. Their original Markdown files are still in the archive.");

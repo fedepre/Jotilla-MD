@@ -9,3 +9,4 @@ notes/
 *.bmp
 *.zip
 *.tmp
+.DS_Store

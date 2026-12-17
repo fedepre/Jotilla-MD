@@ -16,7 +16,7 @@
 #include "date.h"
 
 #define MAX_NOTE_BYTES (64u * 1024u * 1024u)
-static const char *DEFAULT_REL_INBOX = "Jotilla/Inbox";
+static const char *DEFAULT_REL_INBOX = CFG_DEFAULT_INBOX_REL;
 static const char *PASTEL_NAMES[6] = {"yellow", "blue", "green", "pink", "purple", "orange"};
 
 /* --------------------------------------------------------------------------
@@ -309,6 +309,39 @@ static BOOL parent_dir_win(const wchar_t *canon_dir, wchar_t out_parent[STORE_PA
     return TRUE;
 }
 
+static BOOL is_cloud_folder_name(const wchar_t *name) {
+    return _wcsicmp(name, L"Jotilla-MD") == 0 || _wcsicmp(name, L"Jotilla") == 0;
+}
+
+static BOOL resolve_routes_path_for_sync_root(const char *sync_root_u8, wchar_t out_routes[STORE_PATH_CAP]) {
+    char *primary_u8 = NULL, *legacy_u8 = NULL;
+    wchar_t primary_w[STORE_PATH_CAP], legacy_w[STORE_PATH_CAP];
+    if (!sync_root_u8 || !sync_root_u8[0]) return FALSE;
+    if (cfg_routes_file_path(sync_root_u8, CFG_SEP_WINDOWS, &primary_u8) != CFG_OK || !primary_u8) {
+        free(primary_u8);
+        return FALSE;
+    }
+    if (!utf8_to_wide_buf(primary_u8, primary_w, STORE_PATH_CAP)) {
+        free(primary_u8);
+        return FALSE;
+    }
+    free(primary_u8);
+    if (is_regular_file_win(primary_w)) {
+        wcscpy_s(out_routes, STORE_PATH_CAP, primary_w);
+        return TRUE;
+    }
+    if (cfg_legacy_routes_file_path(sync_root_u8, CFG_SEP_WINDOWS, &legacy_u8) == CFG_OK && legacy_u8) {
+        if (utf8_to_wide_buf(legacy_u8, legacy_w, STORE_PATH_CAP) && is_regular_file_win(legacy_w)) {
+            free(legacy_u8);
+            wcscpy_s(out_routes, STORE_PATH_CAP, legacy_w);
+            return TRUE;
+        }
+    }
+    free(legacy_u8);
+    wcscpy_s(out_routes, STORE_PATH_CAP, primary_w);
+    return TRUE;
+}
+
 static void resolve_effective_sync_root(const wchar_t *picked_canon, wchar_t out_root[STORE_PATH_CAP]) {
     typedef struct RootProbe {
         wchar_t probe[STORE_PATH_CAP];
@@ -317,21 +350,24 @@ static void resolve_effective_sync_root(const wchar_t *picked_canon, wchar_t out
     } RootProbe;
     RootProbe *rp;
     const wchar_t *base;
+    const wchar_t *sep;
     DWORD attr;
 
     wcscpy_s(out_root, STORE_PATH_CAP, picked_canon);
     rp = (RootProbe *)calloc(1, sizeof(*rp));
     if (!rp) return;
 
-    if (swprintf_s(rp->probe, STORE_PATH_CAP, L"%s%sJotilla\\routes.json",
-                   picked_canon, picked_canon[wcslen(picked_canon) - 1] == L'\\' ? L"" : L"\\") >= 0 &&
-        is_regular_file_win(rp->probe)) {
+    sep = picked_canon[wcslen(picked_canon) - 1] == L'\\' ? L"" : L"\\";
+    if ((swprintf_s(rp->probe, STORE_PATH_CAP, L"%s%sJotilla-MD\\routes.json", picked_canon, sep) >= 0 &&
+         is_regular_file_win(rp->probe)) ||
+        (swprintf_s(rp->probe, STORE_PATH_CAP, L"%s%sJotilla\\routes.json", picked_canon, sep) >= 0 &&
+         is_regular_file_win(rp->probe))) {
         free(rp);
         return;
     }
 
     base = path_basename(picked_canon);
-    if (_wcsicmp(base, L"Jotilla") == 0 &&
+    if (is_cloud_folder_name(base) &&
         swprintf_s(rp->probe, STORE_PATH_CAP, L"%s\\routes.json", picked_canon) >= 0 &&
         is_regular_file_win(rp->probe) &&
         parent_dir_win(picked_canon, rp->p1)) {
@@ -346,7 +382,7 @@ static void resolve_effective_sync_root(const wchar_t *picked_canon, wchar_t out
     if (parent_dir_win(picked_canon, rp->p1)) {
         attr = GetFileAttributesW(rp->p1);
         if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) &&
-            _wcsicmp(path_basename(rp->p1), L"Jotilla") == 0 &&
+            is_cloud_folder_name(path_basename(rp->p1)) &&
             swprintf_s(rp->probe, STORE_PATH_CAP, L"%s\\routes.json", rp->p1) >= 0 &&
             is_regular_file_win(rp->probe) &&
             parent_dir_win(rp->p1, rp->p2)) {
@@ -1031,7 +1067,7 @@ void store_init_empty(Store *store) {
     memset(store, 0, sizeof(*store));
     cfg_local_init(&store->local_cfg);
     cfg_shared_init(&store->shared_cfg);
-    wcscpy_s(store->default_rel, STORE_PATH_CAP, L"Jotilla/Inbox");
+    wcscpy_s(store->default_rel, STORE_PATH_CAP, L"Jotilla-MD/Inbox");
 }
 
 static void free_records(StoreRecord *records, size_t count) {
@@ -1275,7 +1311,7 @@ BOOL store_reload(Store *store) {
     wchar_t sync_root[STORE_PATH_CAP] = L"";
     wchar_t routes_path[STORE_PATH_CAP] = L"";
     wchar_t active_dir[STORE_PATH_CAP] = L"";
-    wchar_t default_rel[STORE_PATH_CAP] = L"Jotilla/Inbox";
+    wchar_t default_rel[STORE_PATH_CAP] = L"Jotilla-MD/Inbox";
     BOOL has_sync = FALSE;
     StoreFileVersion routes_ver = {0};
     unsigned char routes_hash[32] = {0};
@@ -1304,7 +1340,7 @@ BOOL store_reload(Store *store) {
     has_sync = (local_cfg.sync_root && local_cfg.sync_root[0] != '\0');
     if (has_sync) {
         wchar_t raw_sr[STORE_PATH_CAP];
-        char *sr_u8 = NULL, *rp_u8 = NULL, *def_u8 = NULL;
+        char *sr_u8 = NULL, *def_u8 = NULL;
         DWORD attr;
         const char *def_rel_c;
         if (!utf8_to_wide_buf(local_cfg.sync_root, raw_sr, STORE_PATH_CAP) ||
@@ -1315,12 +1351,7 @@ BOOL store_reload(Store *store) {
         cfg_local_set_sync_root(&local_cfg, sr_u8);
         free(sr_u8);
 
-        if (cfg_routes_file_path(local_cfg.sync_root, CFG_SEP_WINDOWS, &rp_u8) != CFG_OK || !rp_u8) {
-            free(rp_u8);
-            goto fail;
-        }
-        if (!utf8_to_wide_buf(rp_u8, routes_path, STORE_PATH_CAP)) { free(rp_u8); goto fail; }
-        free(rp_u8);
+        if (!resolve_routes_path_for_sync_root(local_cfg.sync_root, routes_path)) goto fail;
 
         file_version_stat(routes_path, &routes_ver);
         if (routes_ver.exists) {
@@ -2195,7 +2226,7 @@ static BOOL sync_all_store_tags_to_shared(Store *store) {
 
 BOOL store_set_sync_root(Store *store, const wchar_t *sync_root_dir, BOOL *out_detected_routes) {
     wchar_t canon[STORE_PATH_CAP], effective[STORE_PATH_CAP], routes_w[STORE_PATH_CAP];
-    char *sr_u8 = NULL, *rp_u8 = NULL;
+    char *sr_u8 = NULL;
     if (out_detected_routes) *out_detected_routes = FALSE;
     if (!store) return FALSE;
 
@@ -2204,13 +2235,9 @@ BOOL store_set_sync_root(Store *store, const wchar_t *sync_root_dir, BOOL *out_d
         resolve_effective_sync_root(canon, effective);
         if (!store_ensure_dir(effective)) return FALSE;
         if (!store_utf16_to_utf8(effective, &sr_u8, NULL)) return FALSE;
-        if (cfg_routes_file_path(sr_u8, CFG_SEP_WINDOWS, &rp_u8) != CFG_OK || !rp_u8) {
-            free(sr_u8); free(rp_u8); return FALSE;
+        if (!resolve_routes_path_for_sync_root(sr_u8, routes_w)) {
+            free(sr_u8); return FALSE;
         }
-        if (!utf8_to_wide_buf(rp_u8, routes_w, STORE_PATH_CAP)) {
-            free(sr_u8); free(rp_u8); return FALSE;
-        }
-        free(rp_u8);
 
         if (GetFileAttributesW(routes_w) != INVALID_FILE_ATTRIBUTES) {
             char *rbuf = NULL;
@@ -2442,6 +2469,80 @@ BOOL store_remove_tag_route(Store *store, const wchar_t *tag, CfgRouteOrigin ori
 
     free(tag_u8);
     return TRUE;
+}
+
+size_t store_count_promotable_local_routes(const Store *store) {
+    size_t i, count = 0;
+    if (!store || !store->has_sync_root) return 0;
+    for (i = 0; i < store->configured_route_count; ++i) {
+        const StoreFolder *r = &store->configured_routes[i];
+        CfgRouteOrigin origin = CFG_ORIGIN_LOCAL;
+        wchar_t stored[STORE_PATH_CAP] = L"";
+        if (r->origin != CFG_ORIGIN_LOCAL || !r->tag[0] || !r->dir[0]) continue;
+        if (store_classify_folder(store, r->dir, &origin, stored) && origin == CFG_ORIGIN_SHARED && stored[0]) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+BOOL store_promote_local_routes(Store *store, const wchar_t *only_tag, size_t *out_promoted) {
+    CfgSharedRoutes next_shared;
+    size_t i, promoted = 0;
+    char *filter_u8 = NULL;
+    if (out_promoted) *out_promoted = 0;
+    if (!store || !store->has_sync_root || !store->routes_path[0]) return FALSE;
+    if (only_tag && *only_tag) {
+        char *raw = NULL;
+        if (!store_utf16_to_utf8(only_tag, &raw, NULL)) return FALSE;
+        if (cfg_normalize_tag(raw, &filter_u8) != CFG_OK || !filter_u8) {
+            free(raw);
+            free(filter_u8);
+            return FALSE;
+        }
+        free(raw);
+    }
+    if (cfg_shared_copy(&store->shared_cfg, &next_shared) != CFG_OK) {
+        free(filter_u8);
+        return FALSE;
+    }
+    for (i = 0; i < store->configured_route_count; ++i) {
+        const StoreFolder *r = &store->configured_routes[i];
+        CfgRouteOrigin origin = CFG_ORIGIN_LOCAL;
+        wchar_t stored[STORE_PATH_CAP] = L"";
+        char *tag_u8 = NULL, *rel_u8 = NULL;
+        if (r->origin != CFG_ORIGIN_LOCAL || !r->tag[0] || !r->dir[0]) continue;
+        if (!store_classify_folder(store, r->dir, &origin, stored) || origin != CFG_ORIGIN_SHARED || !stored[0]) continue;
+        if (!store_utf16_to_utf8(r->tag, &tag_u8, NULL)) { cfg_shared_free(&next_shared); free(filter_u8); return FALSE; }
+        if (filter_u8 && _stricmp(tag_u8, filter_u8) != 0) {
+            free(tag_u8);
+            continue;
+        }
+        if (!store_utf16_to_utf8(stored, &rel_u8, NULL)) {
+            free(tag_u8); cfg_shared_free(&next_shared); free(filter_u8); return FALSE;
+        }
+        if (cfg_shared_set_route(&next_shared, tag_u8, rel_u8) != CFG_OK) {
+            free(tag_u8); free(rel_u8); cfg_shared_free(&next_shared); free(filter_u8); return FALSE;
+        }
+        cfg_shared_add_tag(&next_shared, tag_u8, NULL);
+        cfg_local_remove_route(&store->local_cfg, tag_u8);
+        free(tag_u8);
+        free(rel_u8);
+        ++promoted;
+    }
+    free(filter_u8);
+    if (promoted == 0) {
+        cfg_shared_free(&next_shared);
+        return TRUE;
+    }
+    if (!write_shared_routes_file(store, &next_shared, store->routes_path)) {
+        cfg_shared_free(&next_shared);
+        return FALSE;
+    }
+    cfg_shared_free(&next_shared);
+    if (!store_save_local_config(store)) return FALSE;
+    if (out_promoted) *out_promoted = promoted;
+    return store_reload(store);
 }
 
 static int tag_count_compare(const void *a, const void *b) {

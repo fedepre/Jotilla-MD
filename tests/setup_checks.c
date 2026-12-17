@@ -81,7 +81,7 @@ static void startup_checks(void) {
             "upgrade removes the previous startup entry to prevent duplicate launches");
     bytes=sizeof(value);
     swprintf_s(expected,PATH_CAP,L"\"%s\" --startup",app_path);
-    require(RegGetValueW(HKEY_CURRENT_USER,test_startup_key,L"Jotilla",RRF_RT_REG_SZ,NULL,value,&bytes)==ERROR_SUCCESS &&
+    require(RegGetValueW(HKEY_CURRENT_USER,test_startup_key,L"Jotilla MD",RRF_RT_REG_SZ,NULL,value,&bytes)==ERROR_SUCCESS &&
             !wcscmp(value,expected),"startup quotes the executable and requests background session restore");
     require(set_startup(enabled) && get_startup(&enabled) && enabled,"an unspecified upgrade retains enabled startup");
     require(RegOpenKeyExW(HKEY_CURRENT_USER,test_startup_key,0,KEY_SET_VALUE,&key)==ERROR_SUCCESS &&
@@ -91,7 +91,7 @@ static void startup_checks(void) {
     require(!set_startup(TRUE),"oversized Run commands are rejected before changing registration");
     wcscpy_s(app_path,PATH_CAP,original);
     bytes=sizeof(value);
-    require(RegGetValueW(HKEY_CURRENT_USER,test_startup_key,L"Jotilla",RRF_RT_REG_SZ,NULL,value,&bytes)==ERROR_SUCCESS &&
+    require(RegGetValueW(HKEY_CURRENT_USER,test_startup_key,L"Jotilla MD",RRF_RT_REG_SZ,NULL,value,&bytes)==ERROR_SUCCESS &&
             !wcscmp(value,expected),"rejected startup change retains the previous command");
     require(set_startup(FALSE) && get_startup(&enabled) && !enabled && set_startup(FALSE),
             "opt-out and uninstall remove startup idempotently");
@@ -99,12 +99,12 @@ static void startup_checks(void) {
     bytes=sizeof(value);
     require(RegGetValueW(HKEY_CURRENT_USER,test_startup_key,L"Other application",RRF_RT_REG_SZ,NULL,value,&bytes)==ERROR_SUCCESS &&
             !wcscmp(value,L"untouched"),"uninstall preserves other applications' startup values");
-    require(RegSetValueExW(key,L"Jotilla",0,REG_DWORD,(BYTE *)&invalid,sizeof(invalid))==ERROR_SUCCESS && !get_startup(&enabled),
+    require(RegSetValueExW(key,L"Jotilla MD",0,REG_DWORD,(BYTE *)&invalid,sizeof(invalid))==ERROR_SUCCESS && !get_startup(&enabled),
             "an unreadable startup choice is reported instead of silently reset");
     RegCloseKey(key);
     require(set_startup(FALSE),"clean malformed private startup fixture");
     require(RegOpenKeyExW(HKEY_CURRENT_USER,test_startup_key,0,KEY_SET_VALUE,&key)==ERROR_SUCCESS &&
-            registry_text(key,L"Jotila",L"old executable --startup") && registry_text(key,L"Jotilla",L""),
+            registry_text(key,L"Jotila",L"old executable --startup") && registry_text(key,L"Jotilla MD",L""),
             "create explicit new-brand opt-out alongside old startup entry");
     RegCloseKey(key);
     require(get_startup(&enabled) && !enabled && set_startup(FALSE),"new preference takes priority and opt-out clears both brands");
@@ -138,7 +138,7 @@ int main(void) {
     startup_checks();
     require(register_uninstaller(),"register Jotilla under a private test key");
     require(RegGetValueW(HKEY_CURRENT_USER,test_key,L"DisplayName",RRF_RT_REG_SZ,NULL,value,&bytes)==ERROR_SUCCESS &&
-            !wcscmp(value,L"Jotilla"),"new uninstall registration uses the Jotilla name");
+            !wcscmp(value,L"Jotilla MD"),"new uninstall registration uses the Jotilla MD name");
     bytes=sizeof(value);
     require(RegGetValueW(HKEY_CURRENT_USER,test_key,L"DisplayVersion",RRF_RT_REG_SZ,NULL,value,&bytes)==ERROR_SUCCESS &&
             !wcscmp(value,APP_VERSION_W),"new uninstall registration uses the release version");

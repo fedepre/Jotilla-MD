@@ -209,6 +209,8 @@ BOOL store_classify_folder(const Store *store, const wchar_t *folder_path,
 BOOL store_assign_tag_route(Store *store, const wchar_t *tag, const wchar_t *folder_path,
                             CfgRouteOrigin *out_origin, unsigned *out_moved_count);
 BOOL store_remove_tag_route(Store *store, const wchar_t *tag, CfgRouteOrigin origin);
+size_t store_count_promotable_local_routes(const Store *store);
+BOOL store_promote_local_routes(Store *store, const wchar_t *only_tag, size_t *out_promoted);
 BOOL store_build_tag_catalog(const Store *store, TagCatalog *catalog);
 
 #endif /* JOTILLA_STORE_H */

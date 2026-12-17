@@ -77,7 +77,7 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
     content.settings = self;
     window.contentView = content;
 
-    _syncHeader = [NSTextField labelWithString:@"Cloud Sync Root (top folder of Google Drive / OneDrive / iCloud — syncs any subfolder inside it)"];
+    _syncHeader = [NSTextField labelWithString:@"Cloud Drive Folder (Google Drive, OneDrive, or iCloud Drive — syncs notes across devices)"];
     _syncHeader.font = [NSFont boldSystemFontOfSize:12];
     _syncHeader.textColor = JNColor(RGB(58, 52, 43));
     [content addSubview:_syncHeader];
@@ -88,13 +88,13 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
     _syncRootLabel.textColor = NSColor.blackColor;
     [content addSubview:_syncRootLabel];
 
-    _chooseSyncRootButton = [NSButton buttonWithTitle:@"Choose Sync Folder…" target:self action:@selector(chooseSyncRoot:)];
+    _chooseSyncRootButton = [NSButton buttonWithTitle:@"Choose Folder…" target:self action:@selector(chooseSyncRoot:)];
     [content addSubview:_chooseSyncRootButton];
 
-    _revealSyncRootButton = [NSButton buttonWithTitle:@"Reveal" target:self action:@selector(revealSyncRoot:)];
+    _revealSyncRootButton = [NSButton buttonWithTitle:@"Open" target:self action:@selector(revealSyncRoot:)];
     [content addSubview:_revealSyncRootButton];
 
-    _inboxHeader = [NSTextField labelWithString:@"Default Inbox Folder (where untagged notes are saved)"];
+    _inboxHeader = [NSTextField labelWithString:@"Default Notes Folder (Inbox) — where untagged notes are saved"];
     _inboxHeader.font = [NSFont boldSystemFontOfSize:12];
     _inboxHeader.textColor = JNColor(RGB(58, 52, 43));
     [content addSubview:_inboxHeader];
@@ -105,24 +105,24 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
     _defaultInboxLabel.textColor = NSColor.blackColor;
     [content addSubview:_defaultInboxLabel];
 
-    _chooseInboxButton = [NSButton buttonWithTitle:@"Choose Inbox…" target:self action:@selector(chooseDefaultInbox:)];
+    _chooseInboxButton = [NSButton buttonWithTitle:@"Change Inbox…" target:self action:@selector(chooseDefaultInbox:)];
     [content addSubview:_chooseInboxButton];
 
-    _revealInboxButton = [NSButton buttonWithTitle:@"Reveal" target:self action:@selector(revealDefaultInbox:)];
+    _revealInboxButton = [NSButton buttonWithTitle:@"Open" target:self action:@selector(revealDefaultInbox:)];
     [content addSubview:_revealInboxButton];
 
-    _routesHeader = [NSTextField labelWithString:@"Tag-to-Folder Routes"];
+    _routesHeader = [NSTextField labelWithString:@"Tag Folders"];
     _routesHeader.font = [NSFont boldSystemFontOfSize:12];
     _routesHeader.textColor = JNColor(RGB(58, 52, 43));
     [content addSubview:_routesHeader];
 
-    _hintLabel = [NSTextField labelWithString:@"Inside sync root: synced via routes.json (cloud). Outside sync root: local-only on this Mac."];
+    _hintLabel = [NSTextField labelWithString:@"Blue cloud: synced across your devices. Orange icon: local-only or needs attention."];
     _hintLabel.font = [NSFont systemFontOfSize:11];
     _hintLabel.textColor = JNColor(RGB(96, 88, 76));
     [content addSubview:_hintLabel];
 
     _tagField = [[NSTextField alloc] initWithFrame:NSZeroRect];
-    _tagField.placeholderString = @"Tag (e.g. cliente-a)";
+    _tagField.placeholderString = @"Tag (e.g. work, ideas, client-a)";
     [_tagField setAccessibilityLabel:@"Route tag"];
     [content addSubview:_tagField];
 
@@ -170,10 +170,10 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
     _actionButton = [NSButton buttonWithTitle:@"Move to Cloud" target:self action:@selector(performRowAction:)];
     [content addSubview:_actionButton];
 
-    _revealButton = [NSButton buttonWithTitle:@"Reveal Folder" target:self action:@selector(revealSelectedRoute:)];
+    _revealButton = [NSButton buttonWithTitle:@"Open Folder" target:self action:@selector(revealSelectedRoute:)];
     [content addSubview:_revealButton];
 
-    _removeButton = [NSButton buttonWithTitle:@"Remove Route" target:self action:@selector(removeSelectedRoute:)];
+    _removeButton = [NSButton buttonWithTitle:@"Remove" target:self action:@selector(removeSelectedRoute:)];
     [content addSubview:_removeButton];
 
     [self layoutViews];
@@ -231,19 +231,19 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
     if (store.syncRootURL) {
         _syncRootLabel.stringValue = store.syncRootURL.path;
         _revealSyncRootButton.enabled = YES;
-        _defaultInboxLabel.stringValue = store.defaultRelativeDir ?: @"Jotilla/Inbox";
+        _defaultInboxLabel.stringValue = store.defaultRelativeDir ?: @"Jotilla-MD/Inbox";
         _chooseInboxButton.enabled = YES;
         _revealInboxButton.enabled = (store.directory != nil);
         if (!self.statusLabel.stringValue.length) {
-            _statusLabel.stringValue = [NSString stringWithFormat:@"Sync root: %@", store.syncRootURL.path];
+            _statusLabel.stringValue = [NSString stringWithFormat:@"Cloud Drive: %@", store.syncRootURL.path];
         }
     } else {
-        _syncRootLabel.stringValue = @"Not configured (notes stored in local folder)";
+        _syncRootLabel.stringValue = @"Not connected (notes are saved only on this Mac)";
         _revealSyncRootButton.enabled = NO;
         _defaultInboxLabel.stringValue = store.directory.path ?: @"";
         _chooseInboxButton.enabled = NO;
         _revealInboxButton.enabled = (store.directory != nil);
-        _statusLabel.stringValue = [NSString stringWithFormat:@"Local archive: %@", store.directory.path];
+        _statusLabel.stringValue = [NSString stringWithFormat:@"Local folder: %@", store.directory.path];
     }
 
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -330,7 +330,7 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
     panel.canChooseFiles = NO;
     panel.canCreateDirectories = YES;
     panel.treatsFilePackagesAsDirectories = YES;
-    panel.message = @"Select your Cloud Sync root folder (e.g. Google Drive, OneDrive, or iCloud Drive).";
+    panel.message = @"Select your Cloud Drive folder (e.g. Google Drive, OneDrive, or iCloud Drive).";
     if ([panel runModal] != NSModalResponseOK || !panel.URL) return;
 
     NSError *error = nil;
@@ -347,15 +347,15 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
             if (info.routeTag.length) [tagNames addObject:[@"#" stringByAppendingString:info.routeTag]];
         }
         NSAlert *alert = [NSAlert new];
-        alert.messageText = @"Move local routes to Cloud Sync?";
+        alert.messageText = @"Sync local tag folders to Cloud Drive?";
         alert.informativeText = [NSString stringWithFormat:
-            @"%lu local folder %@ inside your Cloud Sync folder:\n%@\n\n"
-            @"Move %@ to routes.json so your other devices (Mac/Windows) see them automatically?",
+            @"%lu local tag %@ inside your Cloud Drive folder:\n%@\n\n"
+            @"Move %@ to Cloud Sync so your other devices (Mac/Windows) see them automatically?",
             (unsigned long)promotable.count,
-            promotable.count == 1 ? @"route is" : @"routes are",
+            promotable.count == 1 ? @"folder is" : @"folders are",
             [tagNames componentsJoinedByString:@", "],
             promotable.count == 1 ? @"it" : @"them"];
-        [alert addButtonWithTitle:@"Move to Cloud Sync"];
+        [alert addButtonWithTitle:@"Move to Cloud"];
         [alert addButtonWithTitle:@"Keep Local"];
         if ([alert runModal] == NSAlertFirstButtonReturn) {
             NSUInteger promoted = 0;
@@ -363,8 +363,8 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
                 JNError(error);
             } else {
                 [self.app didUpdateRoutes];
-                _statusLabel.stringValue = [NSString stringWithFormat:@"Moved %lu %@ to Cloud Sync (routes.json).",
-                    (unsigned long)promoted, promoted == 1 ? @"route" : @"routes"];
+                _statusLabel.stringValue = [NSString stringWithFormat:@"Moved %lu tag %@ to Cloud Drive.",
+                    (unsigned long)promoted, promoted == 1 ? @"folder" : @"folders"];
                 [self refresh];
                 return;
             }
@@ -380,12 +380,12 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
             else if (r.kind == JNSettingsRowSharedTagOnly) ++tagOnly;
         }
         NSMutableArray<NSString *> *parts = [NSMutableArray array];
-        [parts addObject:[NSString stringWithFormat:@"%lu cloud %@", (unsigned long)(cloudOK + cloudMissing), (cloudOK + cloudMissing) == 1 ? @"route" : @"routes"]];
+        [parts addObject:[NSString stringWithFormat:@"%lu synced %@", (unsigned long)(cloudOK + cloudMissing), (cloudOK + cloudMissing) == 1 ? @"folder" : @"folders"]];
         if (cloudMissing > 0) [parts addObject:[NSString stringWithFormat:@"%lu missing", (unsigned long)cloudMissing]];
         if (tagOnly > 0) [parts addObject:[NSString stringWithFormat:@"%lu tag-only in Inbox", (unsigned long)tagOnly]];
-        _statusLabel.stringValue = [NSString stringWithFormat:@"Loaded routes.json: %@.", [parts componentsJoinedByString:@", "]];
+        _statusLabel.stringValue = [NSString stringWithFormat:@"Connected Cloud Drive: %@.", [parts componentsJoinedByString:@", "]];
     } else {
-        _statusLabel.stringValue = @"Sync root configured (Inbox created at Jotilla/Inbox).";
+        _statusLabel.stringValue = @"Cloud Drive connected (Inbox created at Jotilla-MD/Inbox).";
     }
 }
 
@@ -407,17 +407,17 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
     panel.canCreateDirectories = YES;
     panel.treatsFilePackagesAsDirectories = YES;
     panel.directoryURL = store.directory;
-    panel.message = @"Choose Default Inbox folder (must be inside your Cloud Sync Root).";
+    panel.message = @"Choose your Default Notes Folder (Inbox) — must be inside your Cloud Drive folder.";
     if ([panel runModal] != NSModalResponseOK || !panel.URL) return;
 
     NSString *relPath = nil;
     JNRouteOrigin origin = [store classifyFolderURL:panel.URL storedPath:&relPath];
     if (origin != JNRouteOriginShared || !relPath.length) {
         NSAlert *alert = [NSAlert new];
-        alert.messageText = @"Folder outside Sync Root";
+        alert.messageText = @"Folder outside Cloud Drive";
         alert.informativeText = [NSString stringWithFormat:
-            @"Default Inbox must stay inside your Cloud Sync Root:\n%@\n\n"
-            @"To put your Inbox elsewhere in your cloud drive, first set Cloud Sync Root to a higher folder (such as your Google Drive, OneDrive, or iCloud Drive root).",
+            @"Your Default Notes Folder (Inbox) must be inside your Cloud Drive folder:\n%@\n\n"
+            @"To place your Inbox elsewhere, first select a higher Cloud Drive folder (such as your Google Drive, OneDrive, or iCloud Drive root).",
             store.syncRootURL.path];
         [alert runModal];
         return;
@@ -426,7 +426,7 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
     NSError *error = nil;
     if (![self.app flush:&error]) { JNError(error); return; }
     if (![store setDefaultRelativeDirectory:relPath error:&error]) { JNError(error); return; }
-    _statusLabel.stringValue = [NSString stringWithFormat:@"Saved Default Inbox -> %@", store.defaultRelativeDir];
+    _statusLabel.stringValue = [NSString stringWithFormat:@"Default Inbox updated -> %@", store.defaultRelativeDir];
     [self.app didUpdateRoutes];
     [self refresh];
 }
@@ -484,9 +484,15 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
         NSAlert *alert = [NSAlert new];
         alert.messageText = @"Local folder (not synced)";
         if (store.syncRootURL) {
-            alert.informativeText = [NSString stringWithFormat:@"Questa cartella è fuori dalla Sync Root configurata:\n%@\n\nVerrà salvata solo su questo Mac in local_config.json.", store.syncRootURL.path];
+            alert.informativeText = [NSString stringWithFormat:
+                @"This folder is outside your Cloud Drive folder:\n%@\n\n"
+                @"Notes tagged #%@ will only be saved on this Mac and will not sync to other devices.",
+                store.syncRootURL.path, normTag];
         } else {
-            alert.informativeText = @"Questa cartella è locale e non verrà sincronizzata sugli altri dispositivi.\n\nThis folder is outside your sync root and will be saved only on this Mac in local_config.json.";
+            alert.informativeText = [NSString stringWithFormat:
+                @"No Cloud Drive folder is connected yet.\n\n"
+                @"Notes tagged #%@ will only be saved on this Mac until you connect a Cloud Drive folder.",
+                normTag];
         }
         [alert addButtonWithTitle:@"Use Local Folder"];
         [alert addButtonWithTitle:@"Cancel"];
@@ -507,8 +513,8 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
     }
 
     NSString *baseStatus = finalOrigin == JNRouteOriginShared
-        ? [NSString stringWithFormat:@"Saved shared cloud route #%@ -> %@", normTag, stored ?: folderURL.lastPathComponent]
-        : [NSString stringWithFormat:@"Saved local-only route #%@ -> %@", normTag, folderURL.path];
+        ? [NSString stringWithFormat:@"Synced #%@ -> %@", normTag, stored ?: folderURL.lastPathComponent]
+        : [NSString stringWithFormat:@"Saved local folder #%@ -> %@", normTag, folderURL.path];
     _statusLabel.stringValue = movedCount > 0
         ? [baseStatus stringByAppendingFormat:@" — moved %lu %@", (unsigned long)movedCount, movedCount == 1 ? @"note" : @"notes"]
         : baseStatus;
@@ -530,7 +536,7 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
             JNError(error);
             return;
         }
-        _statusLabel.stringValue = [NSString stringWithFormat:@"Moved #%@ to Cloud Sync (routes.json).", row.tag];
+        _statusLabel.stringValue = [NSString stringWithFormat:@"Moved #%@ to Cloud Drive.", row.tag];
         [self.app didUpdateRoutes];
         [self refresh];
         return;
@@ -568,8 +574,8 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
             JNError(error);
             return;
         }
-        _statusLabel.stringValue = [NSString stringWithFormat:@"Moved %lu %@ to Cloud Sync (routes.json).",
-            (unsigned long)promoted, promoted == 1 ? @"route" : @"routes"];
+        _statusLabel.stringValue = [NSString stringWithFormat:@"Moved %lu tag %@ to Cloud Drive.",
+            (unsigned long)promoted, promoted == 1 ? @"folder" : @"folders"];
         [self.app didUpdateRoutes];
         [self refresh];
     }
@@ -631,19 +637,19 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
         NSColor *tint = JNColor(RGB(96, 88, 76));
         if (row.kind == JNSettingsRowCloudOK) {
             symName = @"icloud";
-            desc = @"Synced via routes.json";
+            desc = @"Synced across devices via Cloud Drive";
             tint = [NSColor systemBlueColor];
         } else if (row.kind == JNSettingsRowCloudMissing) {
             symName = @"exclamationmark.icloud";
-            desc = @"Cloud route — folder missing on this Mac";
+            desc = @"Synced tag folder — folder missing on this Mac";
             tint = [NSColor systemOrangeColor];
         } else if (row.kind == JNSettingsRowLocalPromotable) {
             symName = @"icloud.and.arrow.up";
-            desc = @"Local route inside Sync Folder — click Move to Cloud to sync";
+            desc = @"Local folder inside Cloud Drive — click Move to Cloud to sync";
             tint = [NSColor systemOrangeColor];
         } else if (row.kind == JNSettingsRowSharedTagOnly) {
             symName = @"tag";
-            desc = @"Shared tag without folder route — notes use Default Inbox";
+            desc = @"Tag without a dedicated folder — notes use Default Inbox";
             tint = JNColor(RGB(122, 112, 98));
         }
         NSImage *img = [NSImage imageWithSystemSymbolName:symName accessibilityDescription:desc];
@@ -679,13 +685,13 @@ typedef NS_ENUM(NSInteger, JNSettingsRowKind) {
             field.toolTip = info.directoryURL.path;
         } else if (row.kind == JNSettingsRowLocalPromotable) {
             NSString *rel = row.promotableRelativePath ?: info.directoryURL.path;
-            field.stringValue = [rel stringByAppendingString:@" (Local — inside Sync Folder)"];
+            field.stringValue = [rel stringByAppendingString:@" (Local — inside Cloud Drive)"];
             field.textColor = [NSColor systemOrangeColor];
             field.toolTip = info.directoryURL.path;
         } else if (row.kind == JNSettingsRowSharedTagOnly) {
-            field.stringValue = @"No folder route — uses Default Inbox";
+            field.stringValue = @"Uses Default Inbox (no dedicated folder)";
             field.textColor = JNColor(RGB(110, 100, 86));
-            field.toolTip = @"Shared tag from routes.json without a dedicated folder. Select and click Assign Folder… to map it.";
+            field.toolTip = @"Tag synced from your Cloud Drive without a dedicated folder. Select and click Assign Folder… to map it.";
         } else {
             field.stringValue = info.directoryURL.path;
             field.textColor = JNColor(RGB(58, 52, 43));

@@ -489,8 +489,8 @@ static void test_shared_config_sync_and_smart_root(void) {
     swprintf_s(tp->sync_dir, PATH_CAP, L"%s\\DriveRoot", tp->root);
     swprintf_s(tp->work_dir, PATH_CAP, L"%s\\DriveRoot\\Work", tp->root);
     swprintf_s(tp->empty_dir, PATH_CAP, L"%s\\DriveRoot\\Vuoto", tp->root);
-    swprintf_s(tp->picked_jotilla, PATH_CAP, L"%s\\DriveRoot\\Jotilla", tp->root);
-    swprintf_s(tp->picked_inbox, PATH_CAP, L"%s\\DriveRoot\\Jotilla\\Inbox", tp->root);
+    swprintf_s(tp->picked_jotilla, PATH_CAP, L"%s\\DriveRoot\\Jotilla-MD", tp->root);
+    swprintf_s(tp->picked_inbox, PATH_CAP, L"%s\\DriveRoot\\Jotilla-MD\\Inbox", tp->root);
     swprintf_s(tp->cfg1, PATH_CAP, L"%s\\pc1_local.json", tp->root);
     swprintf_s(tp->fb1, PATH_CAP, L"%s\\pc1_fb", tp->root);
     swprintf_s(tp->cfg2, PATH_CAP, L"%s\\pc2_local.json", tp->root);
@@ -543,7 +543,7 @@ static void test_shared_config_sync_and_smart_root(void) {
     }
     tags_catalog_free(&cat);
 
-    /* PC3 mistakenly picks <DriveRoot>/Jotilla/Inbox -> smart detection lifts sync_root to <DriveRoot> */
+    /* PC3 mistakenly picks <DriveRoot>/Jotilla-MD/Inbox -> smart detection lifts sync_root to <DriveRoot> */
     CHECK(store_open(pc3, tp->cfg3, tp->fb3));
     pc3->testing = TRUE;
     CHECK(store_set_sync_root(pc3, tp->picked_inbox, &detected));
@@ -660,6 +660,71 @@ cleanup:
     if (bp) { remove_tree(bp->root); free(bp); }
 }
 
+static void test_local_promotion_and_legacy_fallback(void) {
+    typedef struct PromoPaths {
+        wchar_t root[PATH_CAP], drive[PATH_CAP], sub_a[PATH_CAP], outside[PATH_CAP];
+        wchar_t cfg[PATH_CAP], fb[PATH_CAP];
+        wchar_t legacy_drive[PATH_CAP], legacy_dir[PATH_CAP], legacy_routes[PATH_CAP];
+        wchar_t lcfg[PATH_CAP], lfb[PATH_CAP];
+    } PromoPaths;
+    PromoPaths *pp = (PromoPaths *)calloc(1, sizeof(*pp));
+    Store *s = (Store *)calloc(1, sizeof(Store));
+    Store *ls = (Store *)calloc(1, sizeof(Store));
+    CfgRouteOrigin origin = CFG_ORIGIN_DEFAULT;
+    unsigned moved = 0;
+    BOOL detected = FALSE;
+    size_t promoted = 0;
+
+    CHECK(pp && s && ls);
+    if (!pp || !s || !ls) goto cleanup;
+
+    CHECK(make_temp_root(pp->root, L"m8promo"));
+    swprintf_s(pp->drive, PATH_CAP, L"%s\\CloudDrive", pp->root);
+    swprintf_s(pp->sub_a, PATH_CAP, L"%s\\CloudDrive\\Projects\\Alpha", pp->root);
+    swprintf_s(pp->outside, PATH_CAP, L"%s\\LocalOnly", pp->root);
+    swprintf_s(pp->cfg, PATH_CAP, L"%s\\local.json", pp->root);
+    swprintf_s(pp->fb, PATH_CAP, L"%s\\fb", pp->root);
+    CHECK(store_ensure_dir(pp->sub_a));
+    CHECK(store_ensure_dir(pp->outside));
+
+    CHECK(store_open(s, pp->cfg, pp->fb));
+    s->testing = TRUE;
+    /* Assign #alpha and #local before Cloud Drive is connected -> both start as Local */
+    CHECK(store_assign_tag_route(s, L"alpha", pp->sub_a, &origin, &moved) && origin == CFG_ORIGIN_LOCAL);
+    CHECK(store_assign_tag_route(s, L"localonly", pp->outside, &origin, &moved) && origin == CFG_ORIGIN_LOCAL);
+    CHECK(store_count_promotable_local_routes(s) == 0);
+
+    /* Connect Cloud Drive -> #alpha becomes promotable, #localonly stays outside */
+    CHECK(store_set_sync_root(s, pp->drive, &detected) && !detected);
+    CHECK(store_count_promotable_local_routes(s) == 1);
+    CHECK(store_promote_local_routes(s, NULL, &promoted) && promoted == 1);
+    CHECK(store_count_promotable_local_routes(s) == 0);
+    CHECK(cfg_shared_get_route(&s->shared_cfg, "alpha") != NULL);
+    CHECK(cfg_local_get_route(&s->local_cfg, "alpha") == NULL);
+    CHECK(cfg_local_get_route(&s->local_cfg, "localonly") != NULL);
+
+    /* Backward compatibility: existing legacy Jotilla/routes.json is detected automatically */
+    swprintf_s(pp->legacy_drive, PATH_CAP, L"%s\\LegacyDrive", pp->root);
+    swprintf_s(pp->legacy_dir, PATH_CAP, L"%s\\LegacyDrive\\Jotilla", pp->root);
+    swprintf_s(pp->legacy_routes, PATH_CAP, L"%s\\LegacyDrive\\Jotilla\\routes.json", pp->root);
+    swprintf_s(pp->lcfg, PATH_CAP, L"%s\\legacy_local.json", pp->root);
+    swprintf_s(pp->lfb, PATH_CAP, L"%s\\legacy_fb", pp->root);
+    CHECK(store_ensure_dir(pp->legacy_dir));
+    {
+        const char *old_json = "{\"default\":\"Jotilla/Inbox\",\"routes\":{\"legacy-tag\":\"OldFolder\"}}\n";
+        CHECK(store_write_atomic(pp->legacy_routes, old_json, strlen(old_json)));
+    }
+    CHECK(store_open(ls, pp->lcfg, pp->lfb));
+    ls->testing = TRUE;
+    CHECK(store_set_sync_root(ls, pp->legacy_drive, &detected) && detected == TRUE);
+    CHECK(cfg_shared_get_route(&ls->shared_cfg, "legacy-tag") != NULL);
+
+cleanup:
+    if (s) { store_free(s); free(s); }
+    if (ls) { store_free(ls); free(ls); }
+    if (pp) { remove_tree(pp->root); free(pp); }
+}
+
 int main(void) {
     testing = TRUE;
     instance = GetModuleHandleW(NULL);
@@ -674,6 +739,7 @@ int main(void) {
     test_explorer_and_search();
     test_shared_config_sync_and_smart_root();
     test_default_inbox_and_startup_backfill();
+    test_local_promotion_and_legacy_fallback();
 
     DestroyWindow(controller);
     printf("win_m7a_checks: %d checks, %d failures\n", g_checks, g_failures);

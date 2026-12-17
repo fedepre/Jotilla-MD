@@ -2,7 +2,8 @@
 ARCH ?= $(shell uname -m)
 MIN_MACOS := 13.0
 OUT := build/macos/$(ARCH)
-APP := $(OUT)/Jotilla.app
+APP := $(OUT)/Jotilla MD.app
+APP_STAMP := $(OUT)/.jotilla-md-app.stamp
 CC := xcrun clang
 COMMON := -arch $(ARCH) -mmacosx-version-min=$(MIN_MACOS) -O2 -Wall -Wextra -Werror -Isrc
 CFLAGS := $(COMMON) -std=c17
@@ -16,7 +17,7 @@ OBJECTS := $(CORE:%.c=$(OUT)/%.o) $(CORE_OBJECTS) $(MAC:%.m=$(OUT)/%.o)
 SIGN_IDENTITY ?= -
 
 .PHONY: all run preview test test-core ui-test profile smoke-test analyze universal package
-all: $(APP)/Contents/MacOS/Jotilla
+all: $(APP_STAMP)
 
 $(OUT)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -26,22 +27,25 @@ $(OUT)/%.o: %.m
 	@mkdir -p $(dir $@)
 	$(CC) $(OBJCFLAGS) -MMD -MP -c $< -o $@
 
-$(APP)/Contents/MacOS/Jotilla: $(OBJECTS) $(OUT)/src/macos/main.o src/macos/Info.plist assets/jotilla.png tools/macos/icon.sh Makefile
-	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
-	$(CC) $(COMMON) $(OBJECTS) $(OUT)/src/macos/main.o $(FRAMEWORKS) -o $@
-	cp src/macos/Info.plist $(APP)/Contents/Info.plist
+$(OUT)/Jotilla.icns: assets/jotilla.png tools/macos/icon.sh
+	@mkdir -p $(OUT)
 	sh tools/macos/icon.sh assets/jotilla.png $(OUT)
-	cp $(OUT)/Jotilla.icns $(APP)/Contents/Resources/Jotilla.icns
-	@xattr -cr $(APP) 2>/dev/null || true
-	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime $(APP)
-	@touch $@
+
+$(APP_STAMP): $(OBJECTS) $(OUT)/src/macos/main.o src/macos/Info.plist $(OUT)/Jotilla.icns Makefile
+	@mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
+	$(CC) $(COMMON) $(OBJECTS) $(OUT)/src/macos/main.o $(FRAMEWORKS) -o "$(APP)/Contents/MacOS/Jotilla"
+	cp src/macos/Info.plist "$(APP)/Contents/Info.plist"
+	cp $(OUT)/Jotilla.icns "$(APP)/Contents/Resources/Jotilla.icns"
+	@xattr -cr "$(APP)" 2>/dev/null || true
+	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime "$(APP)"
+	@touch "$(APP_STAMP)"
 
 run: all
-	open $(APP)
+	open "$(APP)"
 
 preview: all
 	@mkdir -p notes/macOS-preview.jotillaarchive
-	open $(APP) --args --portable --archive "$(CURDIR)/notes/macOS-preview.jotillaarchive"
+	open "$(APP)" --args --portable --archive "$(CURDIR)/notes/macOS-preview.jotillaarchive"
 
 $(OUT)/jotilla-tests: $(OBJECTS) $(OUT)/tests/macos/tests.o
 	$(CC) $(COMMON) $^ $(FRAMEWORKS) -o $@
@@ -70,7 +74,7 @@ profile: $(OUT)/jotilla-ui-tests
 
 smoke-test: all
 	@archive=$$(mktemp -d "$(CURDIR)/$(OUT)/smoke.XXXXXX"); \
-	  $(APP)/Contents/MacOS/Jotilla --portable --archive "$$archive" --smoke-test
+	  "$(APP)/Contents/MacOS/Jotilla" --portable --archive "$$archive" --smoke-test
 
 analyze:
 	@mkdir -p $(OUT)/analysis
