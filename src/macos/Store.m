@@ -541,7 +541,7 @@ static NSString *desiredManagedFilename(JNRecord *record, NSString *derivedTitle
     NSURL *lockURL = [cfgParent URLByAppendingPathComponent:@".jotila.lock"];
     _lock = open(lockURL.fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
     if (_lock < 0 || flock(_lock, LOCK_EX | LOCK_NB)) {
-        fail(error, @"This archive is unavailable or already open in another Jotilla process.");
+        fail(error, @"This archive is unavailable or already open in another Jotilla MD process.");
         return nil;
     }
     if (![self reload:error]) return nil;
@@ -1187,7 +1187,7 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
 
 - (BOOL)saveMetadata:(NSError **)error {
     if (![version(_localConfigURL) isEqual:_stateVersion]) {
-        return fail(error, @"Archive metadata changed outside Jotilla. Reload the archive before editing further.");
+        return fail(error, @"Archive metadata changed outside Jotilla MD. Reload the archive before editing further.");
     }
     NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *workingNotes = [NSMutableDictionary dictionaryWithCapacity:_stateNotes.count];
     for (NSString *nid in _stateNotes) {
@@ -1347,11 +1347,11 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
             }
         }
         if (!sameContent) {
-            return fail(error, @"This note changed outside Jotilla. Export your edit as a copy, then reload the archive.");
+            return fail(error, @"This note changed outside Jotilla MD. Export your edit as a copy, then reload the archive.");
         }
     }
     if (![version(_localConfigURL) isEqual:_stateVersion]) {
-        return fail(error, @"Archive metadata changed outside Jotilla. Export your edit as a copy, then reload the archive.");
+        return fail(error, @"Archive metadata changed outside Jotilla MD. Export your edit as a copy, then reload the archive.");
     }
 
     NSString *bodyMarkdown = JNAttributedStringToMarkdown(text);
@@ -2011,7 +2011,7 @@ routes_done:;
 
 - (BOOL)remove:(JNRecord *)record error:(NSError **)error {
     if (![version(_localConfigURL) isEqual:_stateVersion]) {
-        return fail(error, @"Archive metadata changed outside Jotilla. Reload before removing notes.");
+        return fail(error, @"Archive metadata changed outside Jotilla MD. Reload before removing notes.");
     }
     NSURL *url = [self URLForRecord:record];
     NSURL *trash = nil;
@@ -2081,7 +2081,7 @@ routes_done:;
     detectedExistingRoutes:(nullable BOOL *)outDetected
                      error:(NSError **)error {
     if (![version(_localConfigURL) isEqual:_stateVersion]) {
-        return fail(error, @"Archive metadata changed outside Jotilla. Reload before changing sync settings.");
+        return fail(error, @"Archive metadata changed outside Jotilla MD. Reload before changing sync settings.");
     }
     if (outDetected) *outDetected = NO;
 
@@ -2260,7 +2260,7 @@ routes_done:;
             error:(NSError **)error {
     if (outMovedCount) *outMovedCount = 0;
     if (![version(_localConfigURL) isEqual:_stateVersion]) {
-        return fail(error, @"Archive metadata changed outside Jotilla. Reload before changing routes.");
+        return fail(error, @"Archive metadata changed outside Jotilla MD. Reload before changing routes.");
     }
     char *norm = NULL;
     CfgResult normRes = cfg_normalize_tag(tag.UTF8String, &norm);
@@ -2322,7 +2322,7 @@ routes_done:;
 
 - (BOOL)removeRouteForTag:(NSString *)tag origin:(JNRouteOrigin)origin error:(NSError **)error {
     if (![version(_localConfigURL) isEqual:_stateVersion]) {
-        return fail(error, @"Archive metadata changed outside Jotilla. Reload before changing routes.");
+        return fail(error, @"Archive metadata changed outside Jotilla MD. Reload before changing routes.");
     }
     if (origin == JNRouteOriginShared) {
         if (!_routesFileURL) return fail(error, @"No sync root configured.");
@@ -2386,7 +2386,7 @@ routes_done:;
         return fail(error, @"Choose a Cloud Sync root folder before moving routes to Cloud Sync.");
     }
     if (![version(_localConfigURL) isEqual:_stateVersion]) {
-        return fail(error, @"Archive metadata changed outside Jotilla. Reload before changing routes.");
+        return fail(error, @"Archive metadata changed outside Jotilla MD. Reload before changing routes.");
     }
 
     NSSet<NSString *> *filter = nil;

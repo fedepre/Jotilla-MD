@@ -299,7 +299,7 @@ static const CGFloat kConflictBarHeight = 28.0;
     _pinned = s[@"pinned"] ? [s[@"pinned"] boolValue] : YES;
     _palette = bounded(s[@"palette"],0,0,PALETTE_COUNT-1);
     _color = bounded(s[@"color"],0,0,PALETTE_SIZES[_palette]-1);
-    panel.appearance=[NSAppearance appearanceNamed:NSAppearanceNameAqua]; panel.title = @"Jotilla"; panel.hasShadow=YES; panel.level = _pinned ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    panel.appearance=[NSAppearance appearanceNamed:NSAppearanceNameAqua]; panel.title = @"Jotilla MD"; panel.hasShadow=YES; panel.level = _pinned ? NSFloatingWindowLevel : NSNormalWindowLevel;
     panel.hidesOnDeactivate = NO; panel.releasedWhenClosed = NO; panel.delegate = self;
     panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenNone;
     panel.minSize = NSMakeSize(180,100); panel.alphaValue = bounded(s[@"opacity"],100,60,100)/100.0;
@@ -461,7 +461,7 @@ static const CGFloat kConflictBarHeight = 28.0;
     _bar.ink = (conflictHeader || _saveFailed) ? NSColor.blackColor : JNColor(palette_bar_ink((int)_palette,(int)_color));
     _record.settings[@"palette"]=@(_palette).stringValue; _record.settings[@"color"]=@(_color).stringValue;
     NSString *caption = _record.displayTitle.length ? _record.displayTitle : _record.title;
-    self.window.title = caption.length ? caption : @"Jotilla";
+    self.window.title = caption.length ? caption : @"Jotilla MD";
     _bar.caption = conflictHeader ? (_externalDeleted ? @"Removed externally" : @"Changed externally") : (_saveFailed ? @"Save failed — retry from menu" : caption);
     _bar.needsDisplay = YES;
     for (JNBarButton *button in _bar.subviews) { button.ink=_bar.ink; button.needsDisplay=YES; }
@@ -571,7 +571,7 @@ static const CGFloat kConflictBarHeight = 28.0;
     [_saveTimer invalidate]; _saveTimer = nil;
     if (_externalConflict) {
         if (error) {
-            *error = [NSError errorWithDomain:@"Jotilla" code:1 userInfo:@{NSLocalizedDescriptionKey:@"This note changed outside Jotilla. Use Reload or Keep in the note banner to resolve the conflict."}];
+            *error = [NSError errorWithDomain:@"Jotilla" code:1 userInfo:@{NSLocalizedDescriptionKey:@"This note changed outside Jotilla MD. Use Reload or Keep in the note banner to resolve the conflict."}];
         }
         return NO;
     }
