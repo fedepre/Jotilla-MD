@@ -203,6 +203,7 @@ BOOL store_save_local_config(Store *store);
 
 /* Sync root & tag routing */
 BOOL store_set_sync_root(Store *store, const wchar_t *sync_root_dir, BOOL *out_detected_routes);
+BOOL store_set_default_dir(Store *store, const wchar_t *folder_path);
 BOOL store_classify_folder(const Store *store, const wchar_t *folder_path,
                            CfgRouteOrigin *out_origin, wchar_t stored_path[STORE_PATH_CAP]);
 BOOL store_assign_tag_route(Store *store, const wchar_t *tag, const wchar_t *folder_path,

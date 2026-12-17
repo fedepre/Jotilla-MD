@@ -1081,6 +1081,9 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
     _hashes = hashes;
     [_selfDeletes removeAllObjects];
     [_pendingRelocations removeAllObjects];
+    if (_syncRootURL && _routesFileURL && isRegularFileAtURL(_routesFileURL)) {
+        [self syncAllTagsToShared];
+    }
     return YES;
 }
 
@@ -2009,6 +2012,19 @@ routes_done:;
     return YES;
 }
 
+- (void)syncAllTagsToShared {
+    if (!_syncRootURL || !_routesFileURL) return;
+    NSMutableArray<NSString *> *allTags = [NSMutableArray array];
+    for (size_t i = 0; i < _sharedRoutes.route_count; ++i) {
+        NSString *t = [NSString stringWithUTF8String:_sharedRoutes.routes[i].tag];
+        if (t.length) [allTags addObject:t];
+    }
+    for (JNRecord *rec in _items) {
+        if (rec.tags.length) [allTags addObjectsFromArray:[rec.tags componentsSeparatedByString:@";"]];
+    }
+    [self mergeSharedTags:allTags];
+}
+
 - (void)mergeSharedTags:(NSArray<NSString *> *)tags {
     if (!_syncRootURL || !_routesFileURL || !tags.count) return;
     CfgSharedRoutes nextShared;
@@ -2096,19 +2112,7 @@ routes_done:;
     cfg_local_free(&nextLocal);
     if (!data) return NO;
     if (!JNWrite(data, _localConfigURL, error)) return NO;
-    if (![self reload:error]) return NO;
-    if (_syncRootURL) {
-        NSMutableArray<NSString *> *allTags = [NSMutableArray array];
-        for (size_t i = 0; i < _sharedRoutes.route_count; ++i) {
-            NSString *t = [NSString stringWithUTF8String:_sharedRoutes.routes[i].tag];
-            if (t.length) [allTags addObject:t];
-        }
-        for (JNRecord *rec in _items) {
-            if (rec.tags.length) [allTags addObjectsFromArray:[rec.tags componentsSeparatedByString:@";"]];
-        }
-        [self mergeSharedTags:allTags];
-    }
-    return YES;
+    return [self reload:error];
 }
 
 - (BOOL)setDefaultRelativeDirectory:(NSString *)relPath error:(NSError **)error {

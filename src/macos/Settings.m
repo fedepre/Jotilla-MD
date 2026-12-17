@@ -22,22 +22,25 @@
 
 @implementation JNSettings {
     NSTextField *_syncHeader;
+    NSTextField *_inboxHeader;
     NSTextField *_routesHeader;
     NSTextField *_hintLabel;
     NSScrollView *_tableScroll;
     NSArray<JNFolderInfo *> *_routes;
 }
 
-@synthesize app = _app, syncRootLabel = _syncRootLabel, statusLabel = _statusLabel,
-            tagField = _tagField, routesTable = _routesTable,
+@synthesize app = _app, syncRootLabel = _syncRootLabel, defaultInboxLabel = _defaultInboxLabel,
+            statusLabel = _statusLabel, tagField = _tagField, routesTable = _routesTable,
             chooseSyncRootButton = _chooseSyncRootButton,
             revealSyncRootButton = _revealSyncRootButton,
+            chooseInboxButton = _chooseInboxButton,
+            revealInboxButton = _revealInboxButton,
             addRouteButton = _addRouteButton,
             removeButton = _removeButton,
             revealButton = _revealButton;
 
 - (instancetype)initWithApp:(JNApp *)app {
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(220, 200, 620, 440)
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(220, 200, 620, 505)
                                                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
                                                      backing:NSBackingStoreBuffered
                                                        defer:NO];
@@ -46,7 +49,7 @@
     _routes = @[];
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
     window.title = @"Sync & Folders";
-    window.minSize = NSMakeSize(520, 360);
+    window.minSize = NSMakeSize(520, 420);
     window.delegate = self;
     window.releasedWhenClosed = NO;
 
@@ -54,7 +57,7 @@
     content.settings = self;
     window.contentView = content;
 
-    _syncHeader = [NSTextField labelWithString:@"Cloud Sync Root (Google Drive / OneDrive / iCloud Drive)"];
+    _syncHeader = [NSTextField labelWithString:@"Cloud Sync Root (top folder of Google Drive / OneDrive / iCloud — syncs any subfolder inside it)"];
     _syncHeader.font = [NSFont boldSystemFontOfSize:12];
     _syncHeader.textColor = JNColor(RGB(58, 52, 43));
     [content addSubview:_syncHeader];
@@ -70,6 +73,23 @@
 
     _revealSyncRootButton = [NSButton buttonWithTitle:@"Reveal" target:self action:@selector(revealSyncRoot:)];
     [content addSubview:_revealSyncRootButton];
+
+    _inboxHeader = [NSTextField labelWithString:@"Default Inbox Folder (where untagged notes are saved)"];
+    _inboxHeader.font = [NSFont boldSystemFontOfSize:12];
+    _inboxHeader.textColor = JNColor(RGB(58, 52, 43));
+    [content addSubview:_inboxHeader];
+
+    _defaultInboxLabel = [NSTextField labelWithString:@""];
+    _defaultInboxLabel.font = [NSFont systemFontOfSize:12];
+    _defaultInboxLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    _defaultInboxLabel.textColor = NSColor.blackColor;
+    [content addSubview:_defaultInboxLabel];
+
+    _chooseInboxButton = [NSButton buttonWithTitle:@"Choose Inbox…" target:self action:@selector(chooseDefaultInbox:)];
+    [content addSubview:_chooseInboxButton];
+
+    _revealInboxButton = [NSButton buttonWithTitle:@"Reveal" target:self action:@selector(revealDefaultInbox:)];
+    [content addSubview:_revealInboxButton];
 
     _routesHeader = [NSTextField labelWithString:@"Tag-to-Folder Routes"];
     _routesHeader.font = [NSFont boldSystemFontOfSize:12];
@@ -149,13 +169,18 @@
     _revealSyncRootButton.frame = NSMakeRect(w - m - 72, h - 66, 72, 26);
     _syncRootLabel.frame = NSMakeRect(m, h - 62, MAX(80, w - 2 * m - 244), 20);
 
-    _routesHeader.frame = NSMakeRect(m, h - 102, w - 2 * m, 18);
-    _hintLabel.frame = NSMakeRect(m, h - 122, w - 2 * m, 16);
+    _inboxHeader.frame = NSMakeRect(m, h - 98, w - 2 * m, 18);
+    _chooseInboxButton.frame = NSMakeRect(w - m - 234, h - 130, 156, 26);
+    _revealInboxButton.frame = NSMakeRect(w - m - 72, h - 130, 72, 26);
+    _defaultInboxLabel.frame = NSMakeRect(m, h - 126, MAX(80, w - 2 * m - 244), 20);
 
-    _tagField.frame = NSMakeRect(m, h - 156, MAX(140, w - 2 * m - 146), 24);
-    _addRouteButton.frame = NSMakeRect(w - m - 136, h - 158, 136, 28);
+    _routesHeader.frame = NSMakeRect(m, h - 166, w - 2 * m, 18);
+    _hintLabel.frame = NSMakeRect(m, h - 186, w - 2 * m, 16);
 
-    _tableScroll.frame = NSMakeRect(m, 48, w - 2 * m, MAX(100, h - 216));
+    _tagField.frame = NSMakeRect(m, h - 220, MAX(140, w - 2 * m - 146), 24);
+    _addRouteButton.frame = NSMakeRect(w - m - 136, h - 222, 136, 28);
+
+    _tableScroll.frame = NSMakeRect(m, 48, w - 2 * m, MAX(100, h - 280));
     NSTableColumn *pathCol = [_routesTable tableColumnWithIdentifier:@"path"];
     if (pathCol) pathCol.width = MAX(180, _tableScroll.contentSize.width - 170);
 
@@ -182,12 +207,18 @@
     if (store.syncRootURL) {
         _syncRootLabel.stringValue = store.syncRootURL.path;
         _revealSyncRootButton.enabled = YES;
+        _defaultInboxLabel.stringValue = store.defaultRelativeDir ?: @"Jotilla/Inbox";
+        _chooseInboxButton.enabled = YES;
+        _revealInboxButton.enabled = (store.directory != nil);
         if (!self.statusLabel.stringValue.length) {
-            _statusLabel.stringValue = [NSString stringWithFormat:@"Default folder: %@", store.defaultRelativeDir];
+            _statusLabel.stringValue = [NSString stringWithFormat:@"Sync root: %@", store.syncRootURL.path];
         }
     } else {
         _syncRootLabel.stringValue = @"Not configured (notes stored in local folder)";
         _revealSyncRootButton.enabled = NO;
+        _defaultInboxLabel.stringValue = store.directory.path ?: @"";
+        _chooseInboxButton.enabled = NO;
+        _revealInboxButton.enabled = (store.directory != nil);
         _statusLabel.stringValue = [NSString stringWithFormat:@"Local archive: %@", store.directory.path];
     }
 
@@ -229,6 +260,48 @@
     (void)sender;
     if (self.app.store.syncRootURL) {
         [NSWorkspace.sharedWorkspace openURL:self.app.store.syncRootURL];
+    }
+}
+
+- (void)chooseDefaultInbox:(id)sender {
+    (void)sender;
+    JNStore *store = self.app.store;
+    if (!store.syncRootURL) return;
+
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseDirectories = YES;
+    panel.canChooseFiles = NO;
+    panel.canCreateDirectories = YES;
+    panel.treatsFilePackagesAsDirectories = YES;
+    panel.directoryURL = store.directory;
+    panel.message = @"Choose Default Inbox folder (must be inside your Cloud Sync Root).";
+    if ([panel runModal] != NSModalResponseOK || !panel.URL) return;
+
+    NSString *relPath = nil;
+    JNRouteOrigin origin = [store classifyFolderURL:panel.URL storedPath:&relPath];
+    if (origin != JNRouteOriginShared || !relPath.length) {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"Folder outside Sync Root";
+        alert.informativeText = [NSString stringWithFormat:
+            @"Default Inbox must stay inside your Cloud Sync Root:\n%@\n\n"
+            @"To put your Inbox elsewhere in your cloud drive, first set Cloud Sync Root to a higher folder (such as your Google Drive, OneDrive, or iCloud Drive root).",
+            store.syncRootURL.path];
+        [alert runModal];
+        return;
+    }
+
+    NSError *error = nil;
+    if (![self.app flush:&error]) { JNError(error); return; }
+    if (![store setDefaultRelativeDirectory:relPath error:&error]) { JNError(error); return; }
+    _statusLabel.stringValue = [NSString stringWithFormat:@"Saved Default Inbox -> %@", store.defaultRelativeDir];
+    [self.app didUpdateRoutes];
+    [self refresh];
+}
+
+- (void)revealDefaultInbox:(id)sender {
+    (void)sender;
+    if (self.app.store.directory) {
+        [NSWorkspace.sharedWorkspace openURL:self.app.store.directory];
     }
 }
 

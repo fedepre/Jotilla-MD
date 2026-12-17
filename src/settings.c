@@ -24,6 +24,10 @@ enum {
     IDC_SET_SYNC_PATH,
     IDC_SET_CHOOSE_SYNC,
     IDC_SET_OPEN_SYNC,
+    IDC_SET_INBOX_HDR,
+    IDC_SET_INBOX_PATH,
+    IDC_SET_CHOOSE_INBOX,
+    IDC_SET_OPEN_INBOX,
     IDC_SET_ROUTES_HDR,
     IDC_SET_HINT,
     IDC_SET_TAG_EDIT,
@@ -37,6 +41,7 @@ enum {
 typedef struct SettingsWnd {
     HWND window;
     HWND sync_hdr, sync_path, choose_sync, open_sync;
+    HWND inbox_hdr, inbox_path, choose_inbox, open_inbox;
     HWND routes_hdr, hint, tag_edit, assign_btn;
     HWND list, status, open_route, remove_route;
     HFONT font, bold, small_font;
@@ -91,6 +96,8 @@ static void settings_update_buttons(SettingsWnd *s) {
     EnableWindow(s->open_route, valid);
     EnableWindow(s->remove_route, valid);
     EnableWindow(s->open_sync, s->store->has_sync_root);
+    EnableWindow(s->choose_inbox, s->store->has_sync_root);
+    EnableWindow(s->open_inbox, s->store->active_dir[0] != L'\0');
 }
 
 static void settings_populate(SettingsWnd *s) {
@@ -98,11 +105,13 @@ static void settings_populate(SettingsWnd *s) {
     if (!s || !s->store) return;
     if (s->store->has_sync_root) {
         SetWindowTextW(s->sync_path, s->store->sync_root);
+        SetWindowTextW(s->inbox_path, s->store->default_rel[0] ? s->store->default_rel : s->store->active_dir);
         if (!s->status_text[0]) {
-            swprintf_s(s->status_text, 512, L"Default folder: %s", s->store->default_rel);
+            swprintf_s(s->status_text, 512, L"Sync root: %s", s->store->sync_root);
         }
     } else {
         SetWindowTextW(s->sync_path, L"Not configured (notes stored in local folder)");
+        SetWindowTextW(s->inbox_path, s->store->active_dir);
         if (!s->status_text[0]) {
             swprintf_s(s->status_text, 512, L"Local archive: %s", s->store->active_dir);
         }
@@ -153,6 +162,13 @@ static void settings_layout(SettingsWnd *s) {
     MoveWindow(s->choose_sync, w - m - btn_sync_w - btn_open_w - sscale(s, 6), y, btn_sync_w, sscale(s, 28), TRUE);
     MoveWindow(s->open_sync, w - m - btn_open_w, y, btn_open_w, sscale(s, 28), TRUE);
 
+    y += sscale(s, 36);
+    MoveWindow(s->inbox_hdr, m, y, max(100, w - 2 * m), sscale(s, 18), TRUE);
+    y += sscale(s, 22);
+    MoveWindow(s->inbox_path, m, y + sscale(s, 4), max(80, w - 2 * m - btn_sync_w - btn_open_w - sscale(s, 14)), sscale(s, 20), TRUE);
+    MoveWindow(s->choose_inbox, w - m - btn_sync_w - btn_open_w - sscale(s, 6), y, btn_sync_w, sscale(s, 28), TRUE);
+    MoveWindow(s->open_inbox, w - m - btn_open_w, y, btn_open_w, sscale(s, 28), TRUE);
+
     y += sscale(s, 42);
     MoveWindow(s->routes_hdr, m, y, max(100, w - 2 * m), sscale(s, 18), TRUE);
     y += sscale(s, 20);
@@ -197,10 +213,12 @@ static void settings_fonts(SettingsWnd *s) {
                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     ctrls[0] = s->sync_path; ctrls[1] = s->choose_sync; ctrls[2] = s->open_sync;
-    ctrls[3] = s->tag_edit; ctrls[4] = s->assign_btn; ctrls[5] = s->list;
-    ctrls[6] = s->open_route; ctrls[7] = s->remove_route;
-    for (i = 0; i < 8; ++i) if (ctrls[i]) SendMessageW(ctrls[i], WM_SETFONT, (WPARAM)s->font, TRUE);
+    ctrls[3] = s->inbox_path; ctrls[4] = s->choose_inbox; ctrls[5] = s->open_inbox;
+    ctrls[6] = s->tag_edit; ctrls[7] = s->assign_btn; ctrls[8] = s->list;
+    ctrls[9] = s->open_route; ctrls[10] = s->remove_route;
+    for (i = 0; i < 11; ++i) if (ctrls[i]) SendMessageW(ctrls[i], WM_SETFONT, (WPARAM)s->font, TRUE);
     SendMessageW(s->sync_hdr, WM_SETFONT, (WPARAM)s->bold, TRUE);
+    SendMessageW(s->inbox_hdr, WM_SETFONT, (WPARAM)s->bold, TRUE);
     SendMessageW(s->routes_hdr, WM_SETFONT, (WPARAM)s->bold, TRUE);
     SendMessageW(s->hint, WM_SETFONT, (WPARAM)s->small_font, TRUE);
     SendMessageW(s->status, WM_SETFONT, (WPARAM)s->small_font, TRUE);
@@ -233,6 +251,41 @@ static void on_choose_sync_root(SettingsWnd *s) {
              ? L"Detected existing routes.json \x2014 loaded shared folders and notes."
              : L"Sync root configured (Inbox created at Jotilla/Inbox).");
     if (s->actions.on_sync_root_changed) s->actions.on_sync_root_changed(detected);
+    settings_populate(s);
+}
+
+static void on_choose_default_inbox(SettingsWnd *s) {
+    wchar_t picked[STORE_PATH_CAP], stored[STORE_PATH_CAP];
+    CfgRouteOrigin origin = CFG_ORIGIN_LOCAL;
+    HRESULT hr;
+    if (!s->store->has_sync_root) return;
+    hr = settings_pick_folder(s->window, s->store->active_dir,
+                              L"Choose Default Inbox folder (must be inside your Cloud Sync Root)",
+                              L"Use Inbox Folder", picked);
+    if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return;
+    if (FAILED(hr)) {
+        MessageBoxW(s->window, L"The folder chooser could not be opened.", L"Jotilla", MB_OK | MB_ICONERROR);
+        return;
+    }
+    if (!store_classify_folder(s->store, picked, &origin, stored) || origin != CFG_ORIGIN_SHARED || !stored[0]) {
+        wchar_t msg[STORE_PATH_CAP + 256];
+        swprintf_s(msg, ARRAYSIZE(msg),
+                   L"Default Inbox must stay inside your Cloud Sync Root:\n%s\n\n"
+                   L"To put your Inbox elsewhere in your cloud drive, first set Cloud Sync Root to a higher folder (such as your Google Drive or OneDrive root).",
+                   s->store->sync_root);
+        MessageBoxW(s->window, msg, L"Folder outside Sync Root", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if (s->actions.flush_all && !s->actions.flush_all()) {
+        MessageBoxW(s->window, L"Pending notes could not be saved before changing Default Inbox.", L"Jotilla", MB_OK | MB_ICONERROR);
+        return;
+    }
+    if (!store_set_default_dir(s->store, picked)) {
+        MessageBoxW(s->window, L"Could not update Default Inbox. Check folder permissions.", L"Jotilla", MB_OK | MB_ICONERROR);
+        return;
+    }
+    swprintf_s(s->status_text, 512, L"Saved Default Inbox -> %s", s->store->default_rel);
+    if (s->actions.on_routes_changed) s->actions.on_routes_changed();
     settings_populate(s);
 }
 
@@ -333,7 +386,8 @@ static LRESULT CALLBACK settings_proc(HWND window, UINT message, WPARAM wparam, 
         DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &cap, sizeof(cap));
         DwmSetWindowAttribute(window, DWMWA_TEXT_COLOR, &ink, sizeof(ink));
 
-        s->sync_hdr = CreateWindowExW(0, L"STATIC", L"Cloud Sync Root (Google Drive / OneDrive / Dropbox)",
+        s->sync_hdr = CreateWindowExW(0, L"STATIC",
+            L"Cloud Sync Root (top folder of Google Drive / OneDrive / Dropbox \x2014 syncs any subfolder inside it)",
             WS_CHILD | WS_VISIBLE, 0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_SET_SYNC_HDR, app, NULL);
         s->sync_path = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_PATHELLIPSIS,
             0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_SET_SYNC_PATH, app, NULL);
@@ -341,6 +395,15 @@ static LRESULT CALLBACK settings_proc(HWND window, UINT message, WPARAM wparam, 
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_SET_CHOOSE_SYNC, app, NULL);
         s->open_sync = CreateWindowExW(0, L"BUTTON", L"Open",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_SET_OPEN_SYNC, app, NULL);
+
+        s->inbox_hdr = CreateWindowExW(0, L"STATIC", L"Default Inbox Folder (where untagged notes are saved)",
+            WS_CHILD | WS_VISIBLE, 0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_SET_INBOX_HDR, app, NULL);
+        s->inbox_path = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_PATHELLIPSIS,
+            0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_SET_INBOX_PATH, app, NULL);
+        s->choose_inbox = CreateWindowExW(0, L"BUTTON", L"Choose Inbox...",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_SET_CHOOSE_INBOX, app, NULL);
+        s->open_inbox = CreateWindowExW(0, L"BUTTON", L"Open",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_SET_OPEN_INBOX, app, NULL);
 
         s->routes_hdr = CreateWindowExW(0, L"STATIC", L"Tag-to-Folder Routes",
             WS_CHILD | WS_VISIBLE, 0, 0, 1, 1, window, (HMENU)(INT_PTR)IDC_SET_ROUTES_HDR, app, NULL);
@@ -398,7 +461,7 @@ static LRESULT CALLBACK settings_proc(HWND window, UINT message, WPARAM wparam, 
     case WM_GETMINMAXINFO: {
         MINMAXINFO *info = (MINMAXINFO *)lparam;
         info->ptMinTrackSize.x = sscale(s, 520);
-        info->ptMinTrackSize.y = sscale(s, 360);
+        info->ptMinTrackSize.y = sscale(s, 425);
         return 0;
     }
     case WM_NOTIFY: {
@@ -415,6 +478,12 @@ static LRESULT CALLBACK settings_proc(HWND window, UINT message, WPARAM wparam, 
             return 0;
         case IDC_SET_OPEN_SYNC:
             if (s->store->has_sync_root) ShellExecuteW(window, L"open", s->store->sync_root, NULL, NULL, SW_SHOWNORMAL);
+            return 0;
+        case IDC_SET_CHOOSE_INBOX:
+            on_choose_default_inbox(s);
+            return 0;
+        case IDC_SET_OPEN_INBOX:
+            if (s->store->active_dir[0]) ShellExecuteW(window, L"open", s->store->active_dir, NULL, NULL, SW_SHOWNORMAL);
             return 0;
         case IDC_SET_ASSIGN_BTN:
             on_assign_route(s);
@@ -480,7 +549,7 @@ HWND settings_show(HWND owner, Store *store, const SettingsActions *actions) {
     s->dpi = dpi;
     GetMonitorInfoW(MonitorFromWindow(owner ? owner : GetDesktopWindow(), MONITOR_DEFAULTTONEAREST), &mi);
     w = min(MulDiv(640, dpi, 96), mi.rcWork.right - mi.rcWork.left);
-    h = min(MulDiv(450, dpi, 96), mi.rcWork.bottom - mi.rcWork.top);
+    h = min(MulDiv(515, dpi, 96), mi.rcWork.bottom - mi.rcWork.top);
     x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
     y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
 

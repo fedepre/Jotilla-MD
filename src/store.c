@@ -1267,6 +1267,8 @@ BOOL store_open(Store *store, const wchar_t *local_config_path, const wchar_t *f
     return store_reload(store);
 }
 
+static BOOL sync_all_store_tags_to_shared(Store *store);
+
 BOOL store_reload(Store *store) {
     CfgLocalConfig local_cfg;
     CfgSharedRoutes shared_cfg;
@@ -1488,6 +1490,9 @@ BOOL store_reload(Store *store) {
     else memset(store->routes_hash, 0, 32);
     store->has_routes_hash = has_routes_hash;
     store->last_save_conflict = FALSE;
+    if (store->has_sync_root && store->routes_version.exists) {
+        sync_all_store_tags_to_shared(store);
+    }
     return TRUE;
 
 fail:
@@ -2236,9 +2241,40 @@ BOOL store_set_sync_root(Store *store, const wchar_t *sync_root_dir, BOOL *out_d
     }
 
     if (!store_save_local_config(store)) return FALSE;
-    if (!store_reload(store)) return FALSE;
-    if (store->has_sync_root) sync_all_store_tags_to_shared(store);
-    return TRUE;
+    return store_reload(store);
+}
+
+BOOL store_set_default_dir(Store *store, const wchar_t *folder_path) {
+    wchar_t canon[STORE_PATH_CAP], stored_rel[STORE_PATH_CAP];
+    CfgRouteOrigin origin = CFG_ORIGIN_LOCAL;
+    char *rel_u8 = NULL;
+    CfgSharedRoutes next_shared;
+    BOOL ok;
+
+    if (!store || !store->has_sync_root || !store->routes_path[0] || !folder_path || !*folder_path) return FALSE;
+    if (!canonical_dir_win(folder_path, canon)) return FALSE;
+    if (!store_classify_folder(store, canon, &origin, stored_rel) || origin != CFG_ORIGIN_SHARED || !stored_rel[0]) {
+        return FALSE;
+    }
+    if (!store_ensure_dir(canon)) return FALSE;
+    if (!store_utf16_to_utf8(stored_rel, &rel_u8, NULL) || !rel_u8) {
+        free(rel_u8);
+        return FALSE;
+    }
+    if (cfg_shared_copy(&store->shared_cfg, &next_shared) != CFG_OK) {
+        free(rel_u8);
+        return FALSE;
+    }
+    if (cfg_shared_set_default(&next_shared, rel_u8) != CFG_OK) {
+        free(rel_u8);
+        cfg_shared_free(&next_shared);
+        return FALSE;
+    }
+    free(rel_u8);
+    ok = write_shared_routes_file(store, &next_shared, store->routes_path);
+    cfg_shared_free(&next_shared);
+    if (!ok) return FALSE;
+    return store_reload(store);
 }
 
 BOOL store_classify_folder(const Store *store, const wchar_t *folder_path,

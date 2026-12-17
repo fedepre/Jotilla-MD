@@ -560,6 +560,106 @@ cleanup:
     if (tp) { remove_tree(tp->root); free(tp); }
 }
 
+/* --------------------------------------------------------------------------
+ * 5. Custom Default Inbox & Automatic Startup Tag Backfill
+ * -------------------------------------------------------------------------- */
+static void test_default_inbox_and_startup_backfill(void) {
+    typedef struct BackfillPaths {
+        wchar_t root[PATH_CAP], drive[PATH_CAP], outside[PATH_CAP], custom_inbox[PATH_CAP];
+        wchar_t cfg1[PATH_CAP], fb1[PATH_CAP], cfg2[PATH_CAP], fb2[PATH_CAP], legacy_note[PATH_CAP];
+    } BackfillPaths;
+    BackfillPaths *bp = (BackfillPaths *)calloc(1, sizeof(*bp));
+    Store *s1 = (Store *)calloc(1, sizeof(Store));
+    Store *s2 = (Store *)calloc(1, sizeof(Store));
+    BOOL detected = FALSE;
+    StoreRecord untagged = {0};
+    char *routes_json = NULL;
+    size_t routes_len = 0;
+
+    CHECK(bp && s1 && s2);
+    if (!bp || !s1 || !s2) goto cleanup;
+
+    CHECK(make_temp_root(bp->root, L"inbox"));
+    swprintf_s(bp->drive, PATH_CAP, L"%s\\GoogleDrive", bp->root);
+    swprintf_s(bp->outside, PATH_CAP, L"%s\\Desktop", bp->root);
+    swprintf_s(bp->custom_inbox, PATH_CAP, L"%s\\GoogleDrive\\Personal\\Second Brain\\Note\\Inbox", bp->root);
+    swprintf_s(bp->cfg1, PATH_CAP, L"%s\\s1_local.json", bp->root);
+    swprintf_s(bp->fb1, PATH_CAP, L"%s\\s1_fb", bp->root);
+    swprintf_s(bp->cfg2, PATH_CAP, L"%s\\s2_local.json", bp->root);
+    swprintf_s(bp->fb2, PATH_CAP, L"%s\\s2_fb", bp->root);
+
+    CHECK(store_open(s1, bp->cfg1, bp->fb1));
+    s1->testing = TRUE;
+    CHECK(store_set_sync_root(s1, bp->drive, &detected));
+
+    /* Folder outside sync_root must be rejected for Default Inbox */
+    CHECK(!store_set_default_dir(s1, bp->outside));
+
+    /* Custom nested Inbox inside sync_root succeeds and persists in routes.json */
+    CHECK(store_set_default_dir(s1, bp->custom_inbox));
+    CHECK(wcscmp(s1->default_rel, L"Personal/Second Brain/Note/Inbox") == 0);
+    CHECK(_wcsicmp(s1->active_dir, bp->custom_inbox) == 0);
+
+    store_record_init_new(s1, &untagged, 0, 0);
+    untagged.title = _wcsdup(L"Custom Inbox Note");
+    CHECK(store_save_note(s1, &untagged, "Inbox body", 10));
+    CHECK(_wcsicmp(untagged.dir, bp->custom_inbox) == 0);
+
+    /* Simulate legacy routes.json (no "tags") + existing .md note with [legacy-mac-tag] */
+    {
+        const char *legacy_routes =
+            "{\n"
+            "  \"default\": \"Personal/Second Brain/Note/Inbox\",\n"
+            "  \"routes\": {}\n"
+            "}\n";
+        const char *legacy_md =
+            "---\n"
+            "id: 20261201-090000-abcd\n"
+            "title: Legacy Mac Note\n"
+            "created: 2026-12-01T09:00:00Z\n"
+            "updated: 2026-12-01T09:00:00Z\n"
+            "tags: [legacy-mac-tag]\n"
+            "color: yellow\n"
+            "---\n"
+            "\n"
+            "Legacy body\n";
+        CHECK(store_write_atomic(s1->routes_path, legacy_routes, strlen(legacy_routes)));
+        swprintf_s(bp->legacy_note, PATH_CAP, L"%s\\20261201 - Legacy Mac Note.md", bp->custom_inbox);
+        CHECK(store_write_atomic(bp->legacy_note, legacy_md, strlen(legacy_md)));
+    }
+
+    /* Fresh client opens synced root -> inherits custom Inbox + auto-backfills legacy tag into routes.json */
+    CHECK(store_open(s2, bp->cfg2, bp->fb2));
+    s2->testing = TRUE;
+    CHECK(store_set_sync_root(s2, bp->drive, &detected));
+    CHECK(detected == TRUE);
+    CHECK(wcscmp(s2->default_rel, L"Personal/Second Brain/Note/Inbox") == 0);
+    CHECK(store_find_const(s2, untagged.id) != NULL);
+    CHECK(store_find_const(s2, L"20261201-090000-abcd") != NULL);
+
+    /* Reopen existing local_config.json (simulate app restart) after stripping "tags" again */
+    {
+        const char *no_tags_routes =
+            "{\n"
+            "  \"default\": \"Personal/Second Brain/Note/Inbox\",\n"
+            "  \"routes\": {}\n"
+            "}\n";
+        CHECK(store_write_atomic(s2->routes_path, no_tags_routes, strlen(no_tags_routes)));
+        store_free(s2);
+        CHECK(store_open(s2, bp->cfg2, bp->fb2));
+        CHECK(store_read_file(s2->routes_path, &routes_json, &routes_len, 64 * 1024));
+        CHECK(routes_json && strstr(routes_json, "\"legacy-mac-tag\"") != NULL);
+        free(routes_json);
+        routes_json = NULL;
+    }
+
+cleanup:
+    store_record_free_fields(&untagged);
+    if (s1) { store_free(s1); free(s1); }
+    if (s2) { store_free(s2); free(s2); }
+    if (bp) { remove_tree(bp->root); free(bp); }
+}
+
 int main(void) {
     testing = TRUE;
     instance = GetModuleHandleW(NULL);
@@ -573,6 +673,7 @@ int main(void) {
     test_editor_pin_and_hints();
     test_explorer_and_search();
     test_shared_config_sync_and_smart_root();
+    test_default_inbox_and_startup_backfill();
 
     DestroyWindow(controller);
     printf("win_m7a_checks: %d checks, %d failures\n", g_checks, g_failures);
