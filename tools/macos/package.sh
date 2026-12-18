@@ -4,7 +4,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
 mkdir -p build/macos dist/macos
-stage=$(mktemp -d "$root/build/macos/package.XXXXXX")
+stage=$(mktemp -d "${TMPDIR:-/tmp}/jotilla-package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT HUP INT TERM
 app="$stage/install/Jotilla MD.app"
 portable="$stage/portable/Jotilla MD.app"
@@ -47,7 +47,8 @@ EOF
 ditto -c -k --sequesterRsrc --keepParent "$stage/portable" dist/macos/Jotilla-MD-portable-universal.zip
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 pkgbuild --analyze --root "$stage/install" "$stage/components.plist"
-/usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$stage/components.plist"
+/usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$stage/components.plist" 2>/dev/null || \
+    /usr/libexec/PlistBuddy -c 'Add :0:BundleIsRelocatable bool false' "$stage/components.plist"
 if [ -n "${INSTALLER_IDENTITY:-}" ]; then
     pkgbuild --root "$stage/install" --component-plist "$stage/components.plist" --install-location /Applications --identifier io.github.jotilla-md.app \
         --version "$version" --sign "$INSTALLER_IDENTITY" dist/macos/Jotilla-MD-Setup-universal.pkg
