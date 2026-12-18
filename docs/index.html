@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="Jotilla MD is a native Markdown sticky notes app by Federico Presta, an open-source fork based on Jotilla by Alessio Garau. Plain .md files with YAML frontmatter, #tag folder routing and optional Bring-Your-Own-Cloud sync.">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Jotilla MD">
+  <meta property="og:title" content="Jotilla MD — Native sticky notes, in plain Markdown.">
+  <meta property="og:description" content="Lightweight native sticky notes for Windows &amp; macOS saved as plain .md files with YAML frontmatter, #tag folder routing, and optional Bring-Your-Own-Cloud sync. Open-source fork of Jotilla by Alessio Garau.">
+  <meta property="og:url" content="https://fedepre.github.io/Jotilla-MD/">
+  <meta property="og:image" content="https://fedepre.github.io/Jotilla-MD/assets/hero-bg.jpg">
+  <meta property="og:image:alt" content="Jotilla MD — Twilight Loch Observatory retro-mechanical painting">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Jotilla MD — Native sticky notes, in plain Markdown.">
+  <meta name="twitter:description" content="Native sticky notes saved as plain .md + YAML frontmatter, #tag folder routing and optional Bring-Your-Own-Cloud sync. Fork of Jotilla by Alessio Garau.">
+  <meta name="twitter:image" content="https://fedepre.github.io/Jotilla-MD/assets/hero-bg.jpg">
+  <meta name="twitter:image:alt" content="Jotilla MD — Twilight Loch Observatory retro-mechanical painting">
+  <link rel="canonical" href="https://fedepre.github.io/Jotilla-MD/">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="site.css">
+  <title>Jotilla MD — Native sticky notes, saved as plain Markdown.</title>
+</head>
+<body id="top">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="site">
+    <div class="credit-bar" role="note" aria-label="Original project attribution">
+      <span><strong>Jotilla MD</strong> by <a href="https://www.federicopresta.it">Federico Presta</a> — an independent open-source fork based on <a href="https://github.com/GarauGarau/Jotilla">Jotilla</a> by <strong>Alessio Garau</strong>.</span>
+      <span><a href="https://garaugarau.github.io/Jotilla/">Original Jotilla site ↗</a></span>
+    </div>
+
+    <header class="masthead">
+      <a class="brand" href="#top" aria-label="Jotilla MD home">
+        <svg class="brand-mark" viewBox="0 0 44 44" width="46" height="46" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="41" height="41" fill="#1d204a" stroke="#191c40" stroke-width="2"/>
+          <rect x="2.5" y="2.5" width="39" height="9.5" fill="#2d326b"/>
+          <line x1="2" y1="12" x2="42" y2="12" stroke="#b8c0ff" stroke-width="1.4"/>
+          <line x1="27" y1="7.2" x2="31.5" y2="7.2" stroke="#eef0ff" stroke-width="1.5"/>
+          <path d="M35 5.2l4 4m0-4l-4 4" stroke="#eef0ff" stroke-width="1.5" stroke-linecap="square"/>
+          <path d="M13 21.5h3.8v11.8c0 2 .9 2.9 2.5 2.9 1 0 1.9-.3 2.7-.9" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          <text x="23" y="25.5" fill="#c7ceff" font-family="'Courier New', Courier, monospace" font-size="8.5" font-weight="bold">.md</text>
+        </svg>
+        <span>
+          <span class="brand-name">Jotilla MD</span>
+          <span class="brand-caption">Native sticky notes for Markdown folders.</span>
+        </span>
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="#download">Download</a>
+        <a href="#workflow">Workflow</a>
+        <a href="#demos">Demos</a>
+        <a href="#editions">Two editions</a>
+        <a href="https://github.com/fedepre/Jotilla-MD">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section class="desktop" aria-labelledby="intro-heading">
+        <div class="intro-note">
+          <div class="note-bar">
+            <span class="note-title-wrap">
+              <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="2" y="3" width="12" height="10.5"/><line x1="2" y1="6.5" x2="14" y2="6.5"/><line x1="5" y1="1.5" x2="5" y2="4"/><line x1="11" y1="1.5" x2="11" y2="4"/></svg>
+              <span>Jotilla MD / about.md</span>
+            </span>
+            <span class="note-controls" aria-hidden="true">
+              <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M5.8 5.6a2.3 2.3 0 1 1 3.7 1.8c-.7.5-1.2 1-1.2 1.9v.5"/><circle cx="8.3" cy="12.5" r=".7" fill="currentColor" stroke="none"/></svg>
+              <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M9.6 2.6l3.8 3.8-1.2 1.2-1.8-.5-2.6 2.6.5 1.9-1.1 1.1-2.5-2.5-2.1 2.1 2.1-2.1L2.2 7.7l1.1-1.1 1.9.5 2.6-2.6-.5-1.8z"/><line x1="3.5" y1="13.8" x2="12.5" y2="13.8"/></svg>
+              <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="3.5" y1="8.2" x2="12.5" y2="8.2"/></svg>
+              <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+            </span>
+          </div>
+          <div class="note-content">
+            <h1 id="intro-heading">Native sticky notes,<br>in plain Markdown.</h1>
+            <p>Instant desktop post-its written in real <code>.md</code> files with YAML frontmatter. Route notes straight into project folders with <code>#tags</code> and sync across Mac &amp; Windows using your own cloud drive.</p>
+            <a class="button primary" href="#download">Download Jotilla MD <span aria-hidden="true">↓</span></a>
+            <p class="note-foot">Free · Open source (MIT) · No account, no servers, no Electron.</p>
+          </div>
+        </div>
+
+        <div class="little-note" aria-hidden="true">
+          <div class="note-bar">
+            <span class="note-title-wrap">
+              <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="3" width="12" height="10.5"/><line x1="2" y1="6.5" x2="14" y2="6.5"/><line x1="5" y1="1.5" x2="5" y2="4"/><line x1="11" y1="1.5" x2="11" y2="4"/></svg>
+              <span>Quick capture.md</span>
+            </span>
+            <span class="note-controls">
+              <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M5.8 5.6a2.3 2.3 0 1 1 3.7 1.8c-.7.5-1.2 1-1.2 1.9v.5"/><circle cx="8.3" cy="12.5" r=".7" fill="currentColor" stroke="none"/></svg>
+              <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M9.6 2.6l3.8 3.8-1.2 1.2-1.8-.5-2.6 2.6.5 1.9-1.1 1.1-2.5-2.5-2.1 2.1 2.1-2.1L2.2 7.7l1.1-1.1 1.9.5 2.6-2.6-.5-1.8z"/><line x1="3.5" y1="13.8" x2="12.5" y2="13.8"/></svg>
+              <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="3.5" y1="8.2" x2="12.5" y2="8.2"/></svg>
+              <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+            </span>
+          </div>
+          <p>☑ Plain .md + YAML<br>☑ #tag → project folder<br>☐ Sync via your Drive</p>
+        </div>
+        <a class="art-label" href="#artwork">Twilight Loch Observatory · Custom artwork for Jotilla MD</a>
+      </section>
+
+      <p class="intro-line">Plain <code>.md</code> files · YAML frontmatter · <code>#tag</code> folder routing · Bring Your Own Cloud · <span>100% local-first.</span></p>
+
+      <section class="section downloads" id="download" aria-labelledby="download-heading">
+        <div class="section-heading">
+          <span class="section-kicker">Download</span>
+          <h2 id="download-heading">Install on Windows or macOS.</h2>
+          <p>Works completely offline out of the box. Connect your own cloud folder only if you want multi-PC sync.</p>
+        </div>
+        <div class="platforms">
+          <a class="platform-button" href="https://github.com/fedepre/Jotilla-MD/releases">
+            <svg class="os-icon" viewBox="0 0 32 32" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 5h11v10H3zM18 5h11v10H18zM3 19h11v10H3zM18 19h11v10H18z"/></svg>
+            <span><strong>Windows</strong><small>Windows 10 / 11 · x64 installer &amp; portable</small></span>
+            <span class="platform-arrow" aria-hidden="true">→</span>
+          </a>
+          <a class="platform-button" href="https://github.com/fedepre/Jotilla-MD/releases">
+            <svg class="os-icon" viewBox="0 0 32 32" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="3" width="26" height="26" rx="1"/><path d="M17 3l-3 15h5v11M9 10v4m14-4v4M8 21c5 4 11 4 16-1"/></svg>
+            <span><strong>macOS</strong><small>macOS 13+ · Apple Silicon &amp; Intel</small></span>
+            <span class="platform-arrow" aria-hidden="true">→</span>
+          </a>
+          <div class="platform-button is-soon" aria-disabled="true">
+            <svg class="os-icon" viewBox="0 0 32 32" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="27" height="24" rx="2"/><path d="M3 10h26M7 7h.2M10.5 7h.2M14 7h.2M8 15l4 4-4 4m8 0h7"/></svg>
+            <span><strong>Linux</strong><small>GTK 3 · x86-64 · X11 &amp; Wayland</small></span>
+            <span class="soon-tag">Available soon</span>
+          </div>
+        </div>
+        <p class="linux-cta"><strong>Are you a Linux developer?</strong> The shared C17 Markdown &amp; routing core is already cross-platform. If you'd like to help bring Jotilla MD to Linux, <a href="https://github.com/fedepre/Jotilla-MD/pulls">pull requests are warmly welcome →</a></p>
+        <p class="download-help"><a href="https://github.com/fedepre/Jotilla-MD/releases">All releases &amp; checksums</a> · <a href="https://github.com/fedepre/Jotilla-MD">Browse the source on GitHub</a> · <a href="https://github.com/GarauGarau/Jotilla">Original Jotilla</a></p>
+      </section>
+
+      <section class="section" id="workflow" aria-labelledby="workflow-heading">
+        <div class="section-heading">
+          <span class="section-kicker">Workflow</span>
+          <h2 id="workflow-heading">Sticky notes that live inside your real folders.</h2>
+          <p>Capture fast on your desktop, and find every note already saved as clean Markdown right where your projects live.</p>
+        </div>
+
+        <article class="showcase-block showcase-split">
+          <div class="example-copy">
+            <span class="eyebrow">Markdown + Tag routing</span>
+            <h3>Jot on screen, file automatically.</h3>
+            <p>Every note is a standard UTF-8 <code>.md</code> file with YAML frontmatter — no proprietary database, no separate formatting files.</p>
+            <p>Assign a <code>#tag</code> to a folder once: the moment you tag a note, it moves into that project folder, ready for Obsidian, VS Code, Git, or AI tools.</p>
+          </div>
+          <figure class="media-frame">
+            <div class="painted-stage stage-notes">
+              <div class="stage-notes-grid">
+                <div class="mock-win win-yellow">
+                  <div class="note-bar">
+                    <span class="note-title-wrap">
+                      <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="2" y="3" width="12" height="10.5"/><line x1="2" y1="6.5" x2="14" y2="6.5"/><line x1="5" y1="1.5" x2="5" y2="4"/><line x1="11" y1="1.5" x2="11" y2="4"/></svg>
+                      <span>Today.md</span>
+                    </span>
+                    <span class="note-controls" aria-hidden="true">
+                      <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M5.8 5.6a2.3 2.3 0 1 1 3.7 1.8c-.7.5-1.2 1-1.2 1.9v.5"/><circle cx="8.3" cy="12.5" r=".7" fill="currentColor" stroke="none"/></svg>
+                      <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M9.6 2.6l3.8 3.8-1.2 1.2-1.8-.5-2.6 2.6.5 1.9-1.1 1.1-2.5-2.5-2.1 2.1 2.1-2.1L2.2 7.7l1.1-1.1 1.9.5 2.6-2.6-.5-1.8z"/><line x1="3.5" y1="13.8" x2="12.5" y2="13.8"/></svg>
+                      <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="3.5" y1="8.2" x2="12.5" y2="8.2"/></svg>
+                      <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+                    </span>
+                  </div>
+                  <div class="mock-body">
+                    <p><strong>## Focus</strong></p>
+                    <p>☑ Review release notes</p>
+                    <p>☐ Record 2 short demos</p>
+                    <span class="mock-tag">#jotilla-md</span>
+                  </div>
+                </div>
+                <div class="mock-win win-lavender">
+                  <div class="note-bar">
+                    <span class="note-title-wrap">
+                      <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="2" y="3" width="12" height="10.5"/><line x1="2" y1="6.5" x2="14" y2="6.5"/><line x1="5" y1="1.5" x2="5" y2="4"/><line x1="11" y1="1.5" x2="11" y2="4"/></svg>
+                      <span>Client brief.md</span>
+                    </span>
+                    <span class="note-controls" aria-hidden="true">
+                      <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M5.8 5.6a2.3 2.3 0 1 1 3.7 1.8c-.7.5-1.2 1-1.2 1.9v.5"/><circle cx="8.3" cy="12.5" r=".7" fill="currentColor" stroke="none"/></svg>
+                      <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M9.6 2.6l3.8 3.8-1.2 1.2-1.8-.5-2.6 2.6.5 1.9-1.1 1.1-2.5-2.5-2.1 2.1 2.1-2.1L2.2 7.7l1.1-1.1 1.9.5 2.6-2.6-.5-1.8z"/><line x1="3.5" y1="13.8" x2="12.5" y2="13.8"/></svg>
+                      <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="3.5" y1="8.2" x2="12.5" y2="8.2"/></svg>
+                      <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+                    </span>
+                  </div>
+                  <div class="mock-body">
+                    <p>Send landing mockup</p>
+                    <p>Confirm launch date</p>
+                    <span class="mock-tag">#work → /Clients/</span>
+                  </div>
+                </div>
+              </div>
+              <div class="mock-win win-rose win-folded">
+                <div class="note-bar">
+                  <span class="note-title-wrap">
+                    <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="2" y="3" width="12" height="10.5"/><line x1="2" y1="6.5" x2="14" y2="6.5"/><line x1="5" y1="1.5" x2="5" y2="4"/><line x1="11" y1="1.5" x2="11" y2="4"/></svg>
+                    <span>Later.md</span>
+                  </span>
+                  <span class="note-controls" aria-hidden="true">
+                    <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M5.8 5.6a2.3 2.3 0 1 1 3.7 1.8c-.7.5-1.2 1-1.2 1.9v.5"/><circle cx="8.3" cy="12.5" r=".7" fill="currentColor" stroke="none"/></svg>
+                    <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M9.6 2.6l3.8 3.8-1.2 1.2-1.8-.5-2.6 2.6.5 1.9-1.1 1.1-2.5-2.5-2.1 2.1 2.1-2.1L2.2 7.7l1.1-1.1 1.9.5 2.6-2.6-.5-1.8z"/><line x1="3.5" y1="13.8" x2="12.5" y2="13.8"/></svg>
+                    <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="3.5" y="3.5" width="9" height="9"/></svg>
+                    <svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+                  </span>
+                </div>
+              </div>
+            </div>
+            <figcaption>Floating windows on your desktop — ordinary <code>.md</code> files underneath.</figcaption>
+          </figure>
+        </article>
+
+        <article class="showcase-block showcase-split is-reversed">
+          <figure class="media-frame">
+            <div class="painted-stage stage-palettes">
+              <div class="palettes-grid">
+                <div class="mock-win win-blue">
+                  <div class="note-bar">
+                    <span class="note-title-wrap"><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="2" y="3" width="12" height="10.5"/><line x1="2" y1="6.5" x2="14" y2="6.5"/><line x1="5" y1="1.5" x2="5" y2="4"/><line x1="11" y1="1.5" x2="11" y2="4"/></svg><span>Personal.md</span></span>
+                    <span class="note-controls" aria-hidden="true"><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M5.8 5.6a2.3 2.3 0 1 1 3.7 1.8c-.7.5-1.2 1-1.2 1.9v.5"/><circle cx="8.3" cy="12.5" r=".7" fill="currentColor" stroke="none"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M9.6 2.6l3.8 3.8-1.2 1.2-1.8-.5-2.6 2.6.5 1.9-1.1 1.1-2.5-2.5-2.1 2.1 2.1-2.1L2.2 7.7l1.1-1.1 1.9.5 2.6-2.6-.5-1.8z"/><line x1="3.5" y1="13.8" x2="12.5" y2="13.8"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="3.5" y1="8.2" x2="12.5" y2="8.2"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg></span>
+                  </div>
+                  <div class="mock-body">Pick up groceries<br>Dinner at 20:00</div>
+                </div>
+                <div class="mock-win win-white">
+                  <div class="note-bar">
+                    <span class="note-title-wrap"><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="2" y="3" width="12" height="10.5"/><line x1="2" y1="6.5" x2="14" y2="6.5"/><line x1="5" y1="1.5" x2="5" y2="4"/><line x1="11" y1="1.5" x2="11" y2="4"/></svg><span>Reading.md</span></span>
+                    <span class="note-controls" aria-hidden="true"><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M5.8 5.6a2.3 2.3 0 1 1 3.7 1.8c-.7.5-1.2 1-1.2 1.9v.5"/><circle cx="8.3" cy="12.5" r=".7" fill="currentColor" stroke="none"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M9.6 2.6l3.8 3.8-1.2 1.2-1.8-.5-2.6 2.6.5 1.9-1.1 1.1-2.5-2.5-2.1 2.1 2.1-2.1L2.2 7.7l1.1-1.1 1.9.5 2.6-2.6-.5-1.8z"/><line x1="3.5" y1="13.8" x2="12.5" y2="13.8"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="3.5" y1="8.2" x2="12.5" y2="8.2"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg></span>
+                  </div>
+                  <div class="mock-body">Chapter 4 notes<br>#second-brain</div>
+                </div>
+                <div class="mock-win win-yellow">
+                  <div class="note-bar">
+                    <span class="note-title-wrap"><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="2" y="3" width="12" height="10.5"/><line x1="2" y1="6.5" x2="14" y2="6.5"/><line x1="5" y1="1.5" x2="5" y2="4"/><line x1="11" y1="1.5" x2="11" y2="4"/></svg><span>Today.md</span></span>
+                    <span class="note-controls" aria-hidden="true"><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M5.8 5.6a2.3 2.3 0 1 1 3.7 1.8c-.7.5-1.2 1-1.2 1.9v.5"/><circle cx="8.3" cy="12.5" r=".7" fill="currentColor" stroke="none"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M9.6 2.6l3.8 3.8-1.2 1.2-1.8-.5-2.6 2.6.5 1.9-1.1 1.1-2.5-2.5-2.1 2.1 2.1-2.1L2.2 7.7l1.1-1.1 1.9.5 2.6-2.6-.5-1.8z"/><line x1="3.5" y1="13.8" x2="12.5" y2="13.8"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="3.5" y1="8.2" x2="12.5" y2="8.2"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg></span>
+                  </div>
+                  <div class="mock-body">Train at 8:15<br>Pack charger</div>
+                </div>
+                <div class="mock-win win-lavender">
+                  <div class="note-bar">
+                    <span class="note-title-wrap"><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="2" y="3" width="12" height="10.5"/><line x1="2" y1="6.5" x2="14" y2="6.5"/><line x1="5" y1="1.5" x2="5" y2="4"/><line x1="11" y1="1.5" x2="11" y2="4"/></svg><span>Release.md</span></span>
+                    <span class="note-controls" aria-hidden="true"><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M5.8 5.6a2.3 2.3 0 1 1 3.7 1.8c-.7.5-1.2 1-1.2 1.9v.5"/><circle cx="8.3" cy="12.5" r=".7" fill="currentColor" stroke="none"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M9.6 2.6l3.8 3.8-1.2 1.2-1.8-.5-2.6 2.6.5 1.9-1.1 1.1-2.5-2.5-2.1 2.1 2.1-2.1L2.2 7.7l1.1-1.1 1.9.5 2.6-2.6-.5-1.8z"/><line x1="3.5" y1="13.8" x2="12.5" y2="13.8"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="3.5" y1="8.2" x2="12.5" y2="8.2"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg></span>
+                  </div>
+                  <div class="mock-body">Publish v1.0<br>#jotilla-md</div>
+                </div>
+                <div class="mock-win win-charcoal">
+                  <div class="note-bar">
+                    <span class="note-title-wrap"><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="2" y="3" width="12" height="10.5"/><line x1="2" y1="6.5" x2="14" y2="6.5"/><line x1="5" y1="1.5" x2="5" y2="4"/><line x1="11" y1="1.5" x2="11" y2="4"/></svg><span>VPS.md</span></span>
+                    <span class="note-controls" aria-hidden="true"><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M5.8 5.6a2.3 2.3 0 1 1 3.7 1.8c-.7.5-1.2 1-1.2 1.9v.5"/><circle cx="8.3" cy="12.5" r=".7" fill="currentColor" stroke="none"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M9.6 2.6l3.8 3.8-1.2 1.2-1.8-.5-2.6 2.6.5 1.9-1.1 1.1-2.5-2.5-2.1 2.1 2.1-2.1L2.2 7.7l1.1-1.1 1.9.5 2.6-2.6-.5-1.8z"/><line x1="3.5" y1="13.8" x2="12.5" y2="13.8"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="3.5" y1="8.2" x2="12.5" y2="8.2"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg></span>
+                  </div>
+                  <div class="mock-body">Check SSH keys<br>#infra</div>
+                </div>
+                <div class="mock-win win-pink">
+                  <div class="note-bar">
+                    <span class="note-title-wrap"><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="2" y="3" width="12" height="10.5"/><line x1="2" y1="6.5" x2="14" y2="6.5"/><line x1="5" y1="1.5" x2="5" y2="4"/><line x1="11" y1="1.5" x2="11" y2="4"/></svg><span>Ideas.md</span></span>
+                    <span class="note-controls" aria-hidden="true"><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M5.8 5.6a2.3 2.3 0 1 1 3.7 1.8c-.7.5-1.2 1-1.2 1.9v.5"/><circle cx="8.3" cy="12.5" r=".7" fill="currentColor" stroke="none"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M9.6 2.6l3.8 3.8-1.2 1.2-1.8-.5-2.6 2.6.5 1.9-1.1 1.1-2.5-2.5-2.1 2.1 2.1-2.1L2.2 7.7l1.1-1.1 1.9.5 2.6-2.6-.5-1.8z"/><line x1="3.5" y1="13.8" x2="12.5" y2="13.8"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="3.5" y1="8.2" x2="12.5" y2="8.2"/></svg><svg class="note-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg></span>
+                  </div>
+                  <div class="mock-body">Video script<br>#youtube</div>
+                </div>
+              </div>
+            </div>
+            <figcaption>80 built-in colour palettes inherited from Jotilla — stored cleanly in each note's YAML frontmatter.</figcaption>
+          </figure>
+          <div class="example-copy">
+            <span class="eyebrow">Visual context</span>
+            <h3>Colour-code your thoughts, keep your files tidy.</h3>
+            <p>All 80 palettes from original Jotilla are right here, saved directly in frontmatter so your colours travel with your <code>.md</code> files across machines.</p>
+            <p>Pin a note on top while you work, fold it to its title bar, or close it into the unified explorer.</p>
+          </div>
+        </article>
+      </section>
+
+      <section class="section section-dark" id="demos" aria-labelledby="demos-heading">
+        <div class="section-heading">
+          <span class="section-kicker">Short demos</span>
+          <h2 id="demos-heading">See Jotilla MD in action.</h2>
+          <p>Three quick silent clips showing Markdown editing, automatic tag folders, and multi-PC cloud sync.</p>
+        </div>
+
+        <div class="video-rows">
+          <article class="video-row">
+            <div class="video-row-copy">
+              <span class="eyebrow">01 · Markdown &amp; YAML</span>
+              <h3>Instant Markdown without opening a heavy editor.</h3>
+              <p>Type headings, checklists and formatted lines inside a lightweight native window. Every keystroke autosaves cleanly to UTF-8 <code>.md</code> with YAML frontmatter.</p>
+              <span class="video-note">Live demo · 45s · recorded on macOS</span>
+            </div>
+            <div class="video-example">
+              <div class="video-title"><span>Demo 01 — Markdown, checklists &amp; YAML</span><span aria-hidden="true">▶</span></div>
+              <div class="video-stage">
+                <video controls playsinline preload="metadata" poster="assets/demo-notes-poster.jpg" aria-label="Jotilla MD demo: writing in Markdown, checklists and folding a note">
+                  <source src="assets/demo-notes.mp4" type="video/mp4">
+                </video>
+              </div>
+            </div>
+          </article>
+
+          <article class="video-row is-flipped">
+            <div class="video-example">
+              <div class="video-title"><span>Demo 02 — Tag routing to project folders</span><span aria-hidden="true">▶</span></div>
+              <div class="video-stage">
+                <video controls playsinline preload="metadata" poster="assets/demo-routing-poster.jpg" aria-label="Jotilla MD demo: routing notes automatically by #tag into project folders">
+                  <source src="assets/demo-routing.mp4" type="video/mp4">
+                </video>
+              </div>
+            </div>
+            <div class="video-row-copy">
+              <span class="eyebrow">02 · Tag routing</span>
+              <h3>Tag it once, file it in the right folder automatically.</h3>
+              <p>Map <code>#work</code>, <code>#ideas</code> or any client tag to a real folder on disk. As soon as you add a tag, Jotilla MD moves the <code>.md</code> file straight where it belongs.</p>
+              <span class="video-note">Live demo · 27s · recorded on macOS</span>
+            </div>
+          </article>
+
+          <article class="video-row">
+            <div class="video-row-copy">
+              <span class="eyebrow">03 · Unified Explorer &amp; Pin</span>
+              <h3>Find any note across all your folders — and pin it on top.</h3>
+              <p>Even when your <code>.md</code> files live in different project folders, Jotilla MD brings them together in one fast native explorer: filter by <strong>Tags</strong>, <strong>Dates</strong>, or <strong>Folders</strong>, assign calendar days, and pin notes above other windows.</p>
+              <span class="video-note">Live demo · 52s · recorded on macOS</span>
+            </div>
+            <div class="video-example">
+              <div class="video-title"><span>Demo 03 — Search, tags, calendar &amp; pin on top</span><span aria-hidden="true">▶</span></div>
+              <div class="video-stage">
+                <video controls playsinline preload="metadata" poster="assets/demo-sync-poster.jpg" aria-label="Jotilla MD demo: browsing notes across folders, instant search, calendar and pin on top">
+                  <source src="assets/demo-sync.mp4" type="video/mp4">
+                </video>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section class="section" id="editions" aria-labelledby="editions-heading">
+        <div class="section-heading">
+          <span class="section-kicker">Two editions, different workflows</span>
+          <h2 id="editions-heading">Not a newer Jotilla — a different way to file notes.</h2>
+          <p>Jotilla MD doesn't replace or supersede Alessio Garau's Jotilla. Both projects live side by side for different habits: pick whichever fits how you organize your files.</p>
+        </div>
+
+        <div class="editions-grid">
+          <div class="edition-card">
+            <div class="edition-head">
+              <span>Jotilla (Original)</span>
+              <span>by Alessio Garau</span>
+            </div>
+            <div class="edition-body">
+              <h3>Pure, self-contained sticky notes</h3>
+              <p>Ideal if you want the cleanest, simplest desktop post-its with zero folder setup.</p>
+              <ul class="edition-list">
+                <li>Single local archive with ordinary <code>.txt</code> + RTF formatting.</li>
+                <li><code>#tags</code> work as pure search &amp; filter labels inside that archive.</li>
+                <li>Official builds for <strong>Windows, macOS, and Linux</strong> already available, maintained on the author's roadmap.</li>
+              </ul>
+              <p class="edition-foot"><a href="https://garaugarau.github.io/Jotilla/">Visit original Jotilla ↗</a> · <a href="https://github.com/GarauGarau/Jotilla">GitHub ↗</a></p>
+            </div>
+          </div>
+
+          <div class="edition-card is-md">
+            <div class="edition-head">
+              <span>Jotilla MD (This fork)</span>
+              <span>by Federico Presta</span>
+            </div>
+            <div class="edition-body">
+              <h3>Markdown-native &amp; folder-routed</h3>
+              <p>Ideal if your notes already live in Markdown folders, Obsidian, Git, or across two PCs.</p>
+              <ul class="edition-list">
+                <li>Every note is a single <code>.md</code> file with clean YAML frontmatter.</li>
+                <li><code>#tags</code> can route notes directly into real project folders on disk (with a live filesystem watcher).</li>
+                <li>Optional Bring-Your-Own-Cloud sync (<code>Jotilla-MD/routes.json</code>) between Mac &amp; Windows, zero account.</li>
+              </ul>
+              <p class="edition-foot"><a href="#download">Download Jotilla MD ↑</a> · <a href="https://github.com/fedepre/Jotilla-MD">GitHub ↗</a></p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="name" aria-labelledby="name-heading">
+        <div class="section-heading">
+          <span class="section-kicker">Origin &amp; credits</span>
+          <h2 id="name-heading">Where the name comes from.</h2>
+          <p>Alessio Garau's original concept and name fascinated me so much that I embraced them completely — adding <strong>MD</strong> at the end to signal its Markdown-native focus.</p>
+        </div>
+        <dl class="principles">
+          <div><dt>Jota · something small</dt><dd>A nod to <a href="https://www.treccani.it/vocabolario/iota1/">iota</a>, the Greek letter ι in the icon — a small, lightweight tool that stays out of your way.</dd></div>
+          <div><dt>Jotting · a quick note</dt><dd>From English <a href="https://dictionary.cambridge.org/dictionary/english/jot">to jot down</a>: capturing a thought in seconds before it slips away.</dd></div>
+          <div><dt lang="it">Postilla · <span lang="en">a note in the margin</span></dt><dd>From Italian <a href="https://www.treccani.it/vocabolario/postilla/"><i lang="it">postilla</i></a>: a brief annotation kept alongside whatever you are working on.</dd></div>
+          <div><dt>MD · Markdown-native</dt><dd>Short for <strong>Markdown</strong> (<code>.md</code>): plain UTF-8 files with YAML frontmatter, ready to live inside your project folders, Obsidian vault, or Second Brain.</dd></div>
+        </dl>
+
+        <div class="last-note">
+          <svg viewBox="0 0 44 44" width="38" height="38" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="41" height="41" fill="#1d204a" stroke="#191c40" stroke-width="2"/>
+            <rect x="2.5" y="2.5" width="39" height="9.5" fill="#2d326b"/>
+            <line x1="2" y1="12" x2="42" y2="12" stroke="#b8c0ff" stroke-width="1.4"/>
+            <path d="M13 21.5h3.8v11.8c0 2 .9 2.9 2.5 2.9 1 0 1.9-.3 2.7-.9" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+            <text x="23" y="25.5" fill="#c7ceff" font-family="'Courier New', Courier, monospace" font-size="8.5" font-weight="bold">.md</text>
+          </svg>
+          <p>Native speed, plain Markdown files, zero lock-in.<br><strong>Ready to try Jotilla MD on Windows or macOS?</strong></p>
+          <a class="button button-light" href="#download">Get Jotilla MD <span aria-hidden="true">↑</span></a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-line">
+        <p>Jotilla MD · Fork by <a href="https://www.federicopresta.it">Federico Presta</a> (<a href="https://github.com/fedepre">GitHub</a>) · Based on <a href="https://github.com/GarauGarau/Jotilla">Jotilla</a> by <a href="https://github.com/GarauGarau">Alessio Garau</a></p>
+        <p><a href="https://github.com/fedepre/Jotilla-MD">Source code</a> · <a href="https://garaugarau.github.io/Jotilla/">Original Jotilla</a> · <a href="https://github.com/fedepre/Jotilla-MD/issues">Report an issue</a> · <a href="https://github.com/fedepre/Jotilla-MD/blob/fork-main/LICENSE">MIT license</a></p>
+      </div>
+      <details id="artwork">
+        <summary>Artwork: Custom retro-mechanical paintings for Jotilla MD</summary>
+        <ul>
+          <li><strong>Twilight Loch Observatory</strong> — Hero backdrop.</li>
+          <li><strong>Beacon Bay &amp; Iron Pier</strong> — Notes &amp; tag-routing showcase backdrop.</li>
+          <li><strong>Dusk Steam Canal Harbor</strong> — Palettes &amp; sync backdrop.</li>
+          <li><strong>Autumn Workshop Lane</strong> — Markdown demo backdrop.</li>
+        </ul>
+        <p>Built with deep gratitude on top of <a href="https://garaugarau.github.io/Jotilla/">Alessio Garau's Jotilla</a> under the MIT License.</p>
+      </details>
+    </footer>
+  </div>
+</body>
+</html>
