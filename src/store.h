@@ -182,6 +182,7 @@ BOOL store_record_copy(StoreRecord *dst, const StoreRecord *src);
 void store_sha256(const void *data, size_t len, unsigned char out_hash[32]);
 BOOL store_read_body(Store *store, StoreRecord *rec, char **out_body_utf8, size_t *out_len);
 BOOL store_reload_note(Store *store, StoreRecord *rec, char **out_body_utf8, size_t *out_len);
+BOOL store_record_changed_on_disk(Store *store, const StoreRecord *rec);
 BOOL store_serialize_markdown(const StoreRecord *rec, const char *body_utf8, size_t body_len,
                               char **out_buf, size_t *out_len);
 BOOL store_save_note(Store *store, StoreRecord *rec, const char *body_utf8, size_t body_len);

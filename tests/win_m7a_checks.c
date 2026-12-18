@@ -796,6 +796,127 @@ static void test_welcome_note_with_populated_cloud(void) {
     remove_tree(root);
 }
 
+static int g_conflict_prompts = 0;
+static int g_conflict_next_choice = CONFLICT_CHOICE_KEEP_OPEN;
+
+static int test_conflict_hook(Note *note, BOOL deleted) {
+    (void)note;
+    (void)deleted;
+    ++g_conflict_prompts;
+    return g_conflict_next_choice;
+}
+
+static void test_external_conflict_no_loop_and_clean_reload(void) {
+    wchar_t root[PATH_CAP], cfg[PATH_CAP], fb[PATH_CAP], md_path[PATH_CAP];
+    Note *note = NULL;
+    char *disk_buf = NULL;
+    size_t disk_len = 0;
+    char ext_buf[512];
+    char id_u8[STORE_ID_CAP] = "";
+
+    CHECK(make_temp_root(root, L"conflict"));
+    swprintf_s(cfg, PATH_CAP, L"%s\\local_config.json", root);
+    swprintf_s(fb, PATH_CAP, L"%s\\notes", root);
+
+    store_free(&app_store);
+    CHECK(store_open(&app_store, cfg, fb));
+    app_store.testing = TRUE;
+
+    note = new_note();
+    CHECK(note != NULL);
+    if (!note) goto cleanup;
+    CHECK(set_title(note, L"Project"));
+    SetWindowTextW(note->edit, L"Initial body");
+    mark_dirty(note, DIRTY_TEXT);
+    CHECK(save_note(note) && note->record.persisted);
+    CHECK(store_record_path(&app_store, &note->record, md_path));
+    WideCharToMultiByte(CP_UTF8, 0, note->record.id, -1, id_u8, STORE_ID_CAP, NULL, NULL);
+
+    /* 1. Clean note (!dirty): external edit reloads silently and subsequent #tag edit saves cleanly */
+    CHECK(!note->dirty && !note->tags_dirty && !note->external_conflict);
+    snprintf(ext_buf, sizeof(ext_buf), "---\nid: %s\ntitle: Project\n---\nEdited externally\n", id_u8);
+    CHECK(store_write_atomic(md_path, ext_buf, strlen(ext_buf)));
+    CHECK(store_record_changed_on_disk(&app_store, &note->record));
+    CHECK(reload_if_changed_externally_while_clean(note));
+    CHECK(!note->external_conflict && !note->dirty && !note->save_failed);
+    CHECK(set_tags(note, L"work"));
+    CHECK(save_note(note) && !note->external_conflict);
+
+    /* 2. Conflict -> Keep Open -> no loop on focus loss -> WM_CLOSE (x) always unblocked */
+    g_conflict_prompts = 0;
+    g_conflict_next_choice = CONFLICT_CHOICE_KEEP_OPEN;
+    conflict_prompt_hook = test_conflict_hook;
+
+    CHECK(store_record_path(&app_store, &note->record, md_path));
+    snprintf(ext_buf, sizeof(ext_buf), "---\nid: %s\ntitle: Project\n---\nExternal conflict 1\n", id_u8);
+    CHECK(store_write_atomic(md_path, ext_buf, strlen(ext_buf)));
+    SetWindowTextW(note->edit, L"Local unsaved 1");
+    mark_dirty(note, DIRTY_TEXT);
+    CHECK(!save_note(note) && app_store.last_save_conflict && note->external_conflict && note->save_failed);
+    prompt_external_conflict_if_needed(note);
+    CHECK(g_conflict_prompts == 1 && note->conflict_prompt_dismissed && note->external_conflict);
+    /* Focus loss & repeated prompt calls must not loop */
+    SendMessageW(note->edit, WM_KILLFOCUS, 0, 0);
+    prompt_external_conflict_if_needed(note);
+    CHECK(g_conflict_prompts == 1);
+    /* WM_CLOSE (x) must close cleanly without re-opening prompt */
+    {
+        wchar_t saved_id[STORE_ID_CAP];
+        wcscpy_s(saved_id, STORE_ID_CAP, note->record.id);
+        SendMessageW(note->window, WM_CLOSE, 0, 0);
+        CHECK(find_note(saved_id) == NULL);
+        CHECK(g_conflict_prompts == 1);
+
+        /* 3. Conflict -> Reload from Disk restores disk text and clears conflict */
+        note = open_note_at(saved_id, 0, TRUE, NULL);
+        CHECK(note != NULL && !note->external_conflict);
+        if (!note) goto cleanup;
+        CHECK(store_record_path(&app_store, &note->record, md_path));
+        snprintf(ext_buf, sizeof(ext_buf), "---\nid: %s\ntitle: Project\n---\nFresh from disk\n", id_u8);
+        CHECK(store_write_atomic(md_path, ext_buf, strlen(ext_buf)));
+        SetWindowTextW(note->edit, L"Stale local 2");
+        mark_dirty(note, DIRTY_TEXT);
+        CHECK(!save_note(note) && note->external_conflict);
+        g_conflict_next_choice = CONFLICT_CHOICE_RELOAD;
+        prompt_external_conflict_if_needed(note);
+        CHECK(g_conflict_prompts == 2 && !note->external_conflict && !note->save_failed && !note->dirty);
+        SetWindowTextW(note->edit, L"Followup after reload");
+        mark_dirty(note, DIRTY_TEXT);
+        CHECK(save_note(note) && !note->external_conflict);
+
+        /* 4. Conflict -> Overwrite Disk writes local edits and clears conflict */
+        CHECK(store_record_path(&app_store, &note->record, md_path));
+        snprintf(ext_buf, sizeof(ext_buf), "---\nid: %s\ntitle: Project\n---\nWill be overwritten\n", id_u8);
+        CHECK(store_write_atomic(md_path, ext_buf, strlen(ext_buf)));
+        SetWindowTextW(note->edit, L"Keep local overwrite");
+        mark_dirty(note, DIRTY_TEXT);
+        CHECK(!save_note(note) && note->external_conflict);
+        g_conflict_next_choice = CONFLICT_CHOICE_OVERWRITE;
+        prompt_external_conflict_if_needed(note);
+        CHECK(g_conflict_prompts == 3 && !note->external_conflict && !note->save_failed && !note->dirty);
+        CHECK(store_read_file(md_path, &disk_buf, &disk_len, 64 * 1024));
+        CHECK(disk_buf != NULL && strstr(disk_buf, "Keep local overwrite") != NULL);
+        free(disk_buf);
+        disk_buf = NULL;
+
+        /* 5. Conflict -> Trash / delete_archived_note is always unblocked */
+        snprintf(ext_buf, sizeof(ext_buf), "---\nid: %s\ntitle: Project\n---\nExternal before trash\n", id_u8);
+        CHECK(store_write_atomic(md_path, ext_buf, strlen(ext_buf)));
+        SetWindowTextW(note->edit, L"Dirty before trash");
+        mark_dirty(note, DIRTY_TEXT);
+        CHECK(!save_note(note) && note->external_conflict);
+        CHECK(save_all_non_conflicted());
+        CHECK(delete_archived_note(saved_id));
+        CHECK(find_note(saved_id) == NULL && app_store.record_count == 0);
+    }
+
+cleanup:
+    free(disk_buf);
+    conflict_prompt_hook = NULL;
+    store_free(&app_store);
+    remove_tree(root);
+}
+
 int main(void) {
     testing = TRUE;
     instance = GetModuleHandleW(NULL);
@@ -812,6 +933,7 @@ int main(void) {
     test_default_inbox_and_startup_backfill();
     test_local_promotion_and_legacy_fallback();
     test_welcome_note_with_populated_cloud();
+    test_external_conflict_no_loop_and_clean_reload();
 
     DestroyWindow(controller);
     printf("win_m7a_checks: %d checks, %d failures\n", g_checks, g_failures);

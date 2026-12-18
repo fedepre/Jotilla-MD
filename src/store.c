@@ -1787,7 +1787,10 @@ static BOOL store_save_note_core(Store *store, StoreRecord *rec, const char *bod
                         if (store_read_file(cur_path, &disk_buf, &disk_len, MAX_NOTE_BYTES)) {
                             unsigned char disk_hash[32];
                             store_sha256(disk_buf, disk_len, disk_hash);
-                            if (memcmp(disk_hash, tracked->hash, 32) == 0) same_content = TRUE;
+                            if (memcmp(disk_hash, tracked->hash, 32) == 0) {
+                                same_content = TRUE;
+                                tracked->version = disk_ver;
+                            }
                             free(disk_buf);
                         }
                     }
@@ -2046,6 +2049,35 @@ BOOL store_reload_note(Store *store, StoreRecord *rec, char **out_body_utf8, siz
     rec->persisted = TRUE;
     ++rec->revision;
     upsert_store_record(store, rec);
+    return TRUE;
+}
+
+BOOL store_record_changed_on_disk(Store *store, const StoreRecord *rec) {
+    wchar_t cur_path[STORE_PATH_CAP];
+    StoreTrackEntry *tracked;
+    StoreFileVersion disk_ver;
+    if (!store || !rec || !rec->persisted) return FALSE;
+    tracked = track_find(store, rec->id);
+    if (!tracked || !tracked->version.exists) return FALSE;
+    if (!store_record_path(store, rec, cur_path)) return FALSE;
+    file_version_stat(cur_path, &disk_ver);
+    if (!disk_ver.exists || file_version_equal(&disk_ver, &tracked->version)) return FALSE;
+    if (tracked->has_hash) {
+        unsigned long long sz = ((unsigned long long)disk_ver.size_high << 32) | disk_ver.size_low;
+        if (sz <= MAX_NOTE_BYTES) {
+            char *disk_buf = NULL;
+            size_t disk_len = 0;
+            if (store_read_file(cur_path, &disk_buf, &disk_len, MAX_NOTE_BYTES)) {
+                unsigned char disk_hash[32];
+                store_sha256(disk_buf, disk_len, disk_hash);
+                free(disk_buf);
+                if (memcmp(disk_hash, tracked->hash, 32) == 0) {
+                    tracked->version = disk_ver;
+                    return FALSE;
+                }
+            }
+        }
+    }
     return TRUE;
 }
 

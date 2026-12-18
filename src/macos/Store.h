@@ -65,6 +65,7 @@ typedef NS_ENUM(NSInteger, JNRouteOrigin) {
 @property(nonatomic, copy, readonly) NSArray<NSString *> *sharedTags;
 @property(nonatomic, strong, readonly) NSArray<JNRecord *> *records;
 @property(nonatomic, strong, readonly) NSMutableDictionary<NSString *, NSString *> *preferences;
+@property(nonatomic, readonly) BOOL lastSaveConflict;
 
 - (nullable instancetype)initWithDirectory:(NSURL *)directory error:(NSError * _Nullable * _Nullable)error;
 - (nullable instancetype)initWithLocalConfigURL:(NSURL *)localConfigURL
@@ -74,6 +75,7 @@ typedef NS_ENUM(NSInteger, JNRouteOrigin) {
 - (JNRecord *)newRecord;
 - (nullable NSAttributedString *)read:(JNRecord *)record error:(NSError * _Nullable * _Nullable)error;
 - (nullable NSAttributedString *)reloadRecord:(JNRecord *)record error:(NSError * _Nullable * _Nullable)error;
+- (BOOL)recordChangedOnDisk:(JNRecord *)record;
 - (BOOL)save:(JNRecord *)record text:(NSAttributedString *)text error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)forceSave:(JNRecord *)record text:(NSAttributedString *)text error:(NSError * _Nullable * _Nullable)error;
 - (void)discardConflictedDeletedRecord:(JNRecord *)record;

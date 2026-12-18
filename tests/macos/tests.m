@@ -982,6 +982,105 @@ int main(void) { @autoreleasepool {
             legacyStore = nil;
             require([fm removeItemAtURL:m8Root error:&error],"remove M8 test fixture");
         }
+        /* Regression: external save conflict dialog (Reload/Overwrite/Keep Open), no alert loop, unblocked close & trash, silent clean auto-reload */
+        {
+            NSFileManager *fm = NSFileManager.defaultManager;
+            NSURL *cRoot = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+            require([fm createDirectoryAtURL:cRoot withIntermediateDirectories:YES attributes:nil error:&error],"create conflict regression dir");
+            JNStore *cStore = [[JNStore alloc] initWithDirectory:cRoot error:&error];
+            require(cStore != nil,"init conflict regression store");
+            JNApp *cApp = [JNApp new];
+            cApp.store = cStore;
+
+            /* 1. Silent auto-reload when clean (!dirty) + subsequent #tag edit saves with no false conflict */
+            JNRecord *cleanRec = [cStore newRecord];
+            cleanRec.title = @"Project";
+            require([cStore save:cleanRec text:rich(@"Initial body") error:&error],"save initial Project note");
+            [cApp openRecord:cleanRec activate:NO];
+            JNNote *cleanNote = cApp.notes[cleanRec.identifier];
+            require(cleanNote != nil && !cleanNote.dirty && !cleanNote.externalConflict,"Project note opens clean");
+            NSURL *projURL = [cStore URLForRecord:cleanRec];
+            NSString *extClean = @"---\nid: ";
+            extClean = [extClean stringByAppendingFormat:@"%@\ntitle: Project\n---\nEdited in CotEditor\n", cleanRec.identifier];
+            require(JNWrite([extClean dataUsingEncoding:NSUTF8StringEncoding], projURL, &error),"external edit on clean Project.md");
+            require([cStore recordChangedOnDisk:cleanRec],"store detects disk change on clean note");
+            require([cleanNote reloadIfChangedExternallyWhileClean],"clean note silently reloads on focus/check");
+            require(!cleanNote.externalConflict && !cleanNote.dirty && [cleanNote.editor.string containsString:@"Edited in CotEditor"],"clean reload updates editor without conflict");
+            cleanRec.tags = @"work";
+            [cleanNote.editor insertText:@" +tag" replacementRange:NSMakeRange(cleanNote.editor.string.length, 0)];
+            require([cleanNote flush:&error] && !cleanNote.externalConflict,"editing and tagging after clean auto-reload saves without false conflict");
+
+            /* 2. Conflict -> Keep Open -> no loop on resignKey -> Close (x) always unblocked */
+            __block int promptCount = 0;
+            __block JNConflictChoice nextChoice = JNConflictChoiceKeepOpen;
+            cApp.conflictPromptHandler = ^JNConflictChoice(JNNote *n, BOOL deleted) {
+                (void)n; (void)deleted;
+                ++promptCount;
+                return nextChoice;
+            };
+            NSString *extConflict1 = [NSString stringWithFormat:@"---\nid: %@\ntitle: Project\n---\nExternal edit 1\n", cleanRec.identifier];
+            require(JNWrite([extConflict1 dataUsingEncoding:NSUTF8StringEncoding], [cStore URLForRecord:cleanRec], &error),"write external conflict 1");
+            [cleanNote.editor insertText:@" local unsaved" replacementRange:NSMakeRange(cleanNote.editor.string.length, 0)];
+            require(![cleanNote flush:&error] && cStore.lastSaveConflict && cleanNote.externalConflict && cleanNote.saveFailed,"flush detects external conflict and sets externalConflict/saveFailed");
+            error = nil;
+            [cleanNote presentConflictAlertIfNeeded];
+            require(promptCount == 1 && cleanNote.conflictAlertDismissed && cleanNote.externalConflict,"Keep Open dismisses conflict prompt once");
+            /* Focus loss & repeated prompt calls must NOT loop */
+            [cleanNote windowDidResignKey:[NSNotification notificationWithName:NSWindowDidResignKeyNotification object:cleanNote.window]];
+            [cleanNote presentConflictAlertIfNeeded];
+            require(promptCount == 1,"no alert loop after Keep Open on focus loss");
+            /* Close (x) must close cleanly without re-opening alert */
+            require([cleanNote windowShouldClose:cleanNote.window],"close (x) is unblocked when note is in conflict state");
+            require(promptCount == 1,"closing conflicted note does not re-trigger conflict alert");
+            [cleanNote.window orderOut:nil];
+            [cApp.notes removeObjectForKey:cleanRec.identifier];
+
+            /* 3. Conflict -> Reload from Disk discards local edits and updates known version/hash */
+            [cApp openRecord:cleanRec activate:NO];
+            JNNote *reloadNote = cApp.notes[cleanRec.identifier];
+            require(reloadNote != nil,"reopen Project note");
+            NSString *extConflict2 = [NSString stringWithFormat:@"---\nid: %@\ntitle: Project\n---\nFresh from disk\n", cleanRec.identifier];
+            require(JNWrite([extConflict2 dataUsingEncoding:NSUTF8StringEncoding], [cStore URLForRecord:cleanRec], &error),"write external conflict 2");
+            [reloadNote.editor insertText:@" stale local" replacementRange:NSMakeRange(reloadNote.editor.string.length, 0)];
+            require(![reloadNote flush:&error] && reloadNote.externalConflict,"detect conflict 2");
+            error = nil;
+            nextChoice = JNConflictChoiceReload;
+            [reloadNote presentConflictAlertIfNeeded];
+            require(promptCount == 2 && !reloadNote.externalConflict && !reloadNote.saveFailed && !reloadNote.dirty &&
+                    [reloadNote.editor.string containsString:@"Fresh from disk"],"Reload from Disk restores disk content and clears conflict");
+            [reloadNote.editor insertText:@" followup" replacementRange:NSMakeRange(reloadNote.editor.string.length, 0)];
+            require([reloadNote flush:&error],"save after Reload from Disk succeeds");
+
+            /* 4. Conflict -> Overwrite Disk force-saves local edits and updates known version/hash */
+            NSString *extConflict3 = [NSString stringWithFormat:@"---\nid: %@\ntitle: Project\n---\nWill be overwritten\n", cleanRec.identifier];
+            require(JNWrite([extConflict3 dataUsingEncoding:NSUTF8StringEncoding], [cStore URLForRecord:cleanRec], &error),"write external conflict 3");
+            [reloadNote.editor insertText:@" keep mine" replacementRange:NSMakeRange(reloadNote.editor.string.length, 0)];
+            require(![reloadNote flush:&error] && reloadNote.externalConflict,"detect conflict 3");
+            error = nil;
+            nextChoice = JNConflictChoiceOverwrite;
+            [reloadNote presentConflictAlertIfNeeded];
+            require(promptCount == 3 && !reloadNote.externalConflict && !reloadNote.saveFailed && !reloadNote.dirty,"Overwrite Disk resolves conflict");
+            NSString *diskAfterOverwrite = [NSString stringWithContentsOfURL:[cStore URLForRecord:cleanRec] encoding:NSUTF8StringEncoding error:&error];
+            require([diskAfterOverwrite containsString:@"keep mine"],"Overwrite Disk writes local content to disk");
+            [reloadNote.editor insertText:@" after overwrite" replacementRange:NSMakeRange(reloadNote.editor.string.length, 0)];
+            require([reloadNote flush:&error],"save after Overwrite Disk succeeds without false conflict");
+
+            /* 5. Conflict -> Trash / remove while conflicted is always unblocked */
+            NSString *extConflict4 = [NSString stringWithFormat:@"---\nid: %@\ntitle: Project\n---\nExternal before trash\n", cleanRec.identifier];
+            require(JNWrite([extConflict4 dataUsingEncoding:NSUTF8StringEncoding], [cStore URLForRecord:cleanRec], &error),"write external conflict 4");
+            [reloadNote.editor insertText:@" dirty before trash" replacementRange:NSMakeRange(reloadNote.editor.string.length, 0)];
+            require(![reloadNote flush:&error] && reloadNote.externalConflict,"detect conflict 4");
+            error = nil;
+            require([cApp flushNonConflicted:&error],"flushNonConflicted does not fail on conflicted note");
+            require([cStore remove:cleanRec error:&error],"trash/remove succeeds even when note is in conflict");
+            [reloadNote detach];
+            [cApp.notes removeObjectForKey:cleanRec.identifier];
+            require(cStore.records.count == 0,"conflicted note removed cleanly");
+
+            cApp = nil;
+            cStore = nil;
+            require([fm removeItemAtURL:cRoot error:&error],"remove conflict regression dir");
+        }
         [browser.window orderOut:nil]; browser=nil;
         [window.window orderOut:nil]; window=nil; app=nil; store=nil;
         require([NSFileManager.defaultManager removeItemAtURL:root error:&error],"remove isolated test directory");

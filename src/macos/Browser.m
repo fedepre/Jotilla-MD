@@ -801,7 +801,15 @@
 - (void)trashSelected:(id)sender {
     (void)sender; NSMutableArray *records=[NSMutableArray array]; for(NSIndexPath *path in _cards.selectionIndexPaths) if(path.item<(NSInteger)_results.count) [records addObject:_records[_results[path.item][@"id"]]]; if(!records.count) return;
     NSAlert *alert=[NSAlert new]; alert.messageText=[NSString stringWithFormat:@"Move %lu note(s) to Trash?",(unsigned long)records.count]; [alert addButtonWithTitle:@"Cancel"]; [alert addButtonWithTitle:@"Move to Trash"]; if([alert runModal]!=NSAlertSecondButtonReturn) return;
-    for(JNRecord *record in records) { NSError *error=nil; JNNote *note=self.app.notes[record.identifier]; if((note && ![note flush:&error]) || ![self.app.store remove:record error:&error]) { JNError(error); break; } [note detach]; [self.app.notes removeObjectForKey:record.identifier]; }
+    for(JNRecord *record in records) {
+        NSError *error=nil;
+        JNNote *note=self.app.notes[record.identifier];
+        if (note && !note.externalConflict && !note.saveFailed) {
+            if (![note flush:&error] && !note.externalConflict) { JNError(error); break; }
+        }
+        if (![self.app.store remove:record error:&error]) { JNError(error); break; }
+        [note detach]; [self.app.notes removeObjectForKey:record.identifier];
+    }
     [self refresh];
 }
 @end

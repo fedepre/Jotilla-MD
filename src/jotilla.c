@@ -112,7 +112,15 @@ struct Note {
     DWORD selection_start, selection_end;
     BOOL collapsed, pinned, ready, tags_dirty, save_failed, validating, layout_dirty, tracking;
     BOOL edit_overflow, scrolling, external_conflict, external_deleted;
+    BOOL showing_conflict_dialog, conflict_prompt_dismissed;
 };
+
+enum {
+    CONFLICT_CHOICE_RELOAD = 1001,
+    CONFLICT_CHOICE_OVERWRITE = 1002,
+    CONFLICT_CHOICE_KEEP_OPEN = 1003
+};
+typedef int (*ConflictPromptHook)(Note *note, BOOL deleted);
 
 static const SIZE NOTE_SIZES[] = {{240, 180}, {NOTE_WIDTH, NOTE_HEIGHT}, {420, 340}, {540, 440}, {300, 300}};
 static const wchar_t *SIZE_NAMES[] = {L"Small", L"Medium", L"Large", L"Extra large", L"Square"};
@@ -138,6 +146,7 @@ static BYTE color_bag[COLOR_COUNT];
 static int colors_left;
 static DWORD color_random;
 static BOOL testing;
+static ConflictPromptHook conflict_prompt_hook;
 static BOOL startup_restore;
 static HMODULE rich_edit;
 static const IID TEXT_DOCUMENT_IID = {0x8cc497c0, 0xa1df, 0x11ce, {0x80, 0x98, 0x00, 0xaa, 0x00, 0x47, 0xbe, 0x5d}};
@@ -154,6 +163,9 @@ static Note *open_note_at(const wchar_t *id, int color, BOOL restore, const POIN
 static BOOL reload_all_notes(void);
 static void notify_note_external_conflict(Note *note, BOOL deleted);
 static BOOL reload_note_from_store(Note *note);
+static BOOL reload_if_changed_externally_while_clean(Note *note);
+static BOOL apply_conflict_choice(Note *note, int choice);
+static void prompt_external_conflict_if_needed(Note *note);
 static void update_watcher(void);
 static BOOL save_all_non_conflicted(void);
 
@@ -174,7 +186,12 @@ static void redraw_bar(Note *note) {
 
 static void mark_dirty(Note *note, unsigned changes) {
     note->dirty |= changes;
-    if (!note->external_conflict) SetTimer(note->window, SAVE_TIMER, SAVE_DEBOUNCE_MS, NULL);
+    if (note->external_conflict && note->conflict_prompt_dismissed) {
+        note->conflict_prompt_dismissed = FALSE;
+    }
+    if (!note->external_conflict || (!note->conflict_prompt_dismissed && !note->showing_conflict_dialog)) {
+        SetTimer(note->window, SAVE_TIMER, SAVE_DEBOUNCE_MS, NULL);
+    }
 }
 
 static void mark_layout_dirty(Note *note) {
@@ -247,6 +264,7 @@ static BOOL save_note(Note *note) {
         if (note->record.persisted) {
             ok = store_remove_note(&app_store, note->record.id);
             if (!ok && app_store.last_save_conflict) {
+                note->save_failed = TRUE;
                 notify_note_external_conflict(note, FALSE);
                 return FALSE;
             }
@@ -276,6 +294,7 @@ static BOOL save_note(Note *note) {
                 wchar_t cur_path[PATH_CAP];
                 BOOL deleted = store_record_path(&app_store, &note->record, cur_path)
                     ? (GetFileAttributesW(cur_path) == INVALID_FILE_ATTRIBUTES) : FALSE;
+                note->save_failed = TRUE;
                 notify_note_external_conflict(note, deleted);
                 return FALSE;
             }
@@ -1396,7 +1415,11 @@ static LRESULT CALLBACK edit_proc(HWND window, UINT message, WPARAM wparam, LPAR
         return 0;
     }
     if (message == WM_CHAR && note->ready && (wparam == L'\r' || wparam == L'\n' || wparam == L'\b')) return 0;
-    if (message == WM_KILLFOCUS && note->ready && !note->external_conflict) save_note(note);
+    if (message == WM_KILLFOCUS && note->ready && !note->external_conflict && !note->showing_conflict_dialog) {
+        if (!save_note(note) && note->external_conflict) {
+            prompt_external_conflict_if_needed(note);
+        }
+    }
     if (message == WM_KEYDOWN && note->ready && note->scrolling && wparam >= VK_PRIOR && wparam <= VK_DOWN) {
         LRESULT result = CallWindowProcW(note->edit_proc, window, message, wparam, lparam);
         SendMessageW(window, EM_SCROLLCARET, 0, 0);
@@ -1584,10 +1607,20 @@ static INT_PTR CALLBACK tags_dialog(HWND dialog, UINT message, WPARAM wparam, LP
             GetDlgItemTextW(dialog, IDC_TAGS, text, TAGS_CAP);
             if (!set_tags(editor->note, text)) {
                 report_error(dialog, L"Use up to 24 tags of 63 characters, separated by ;. Quotes, # and line breaks are not allowed in a name.");
-            } else if (!save_note(editor->note)) {
-                report_error(dialog, L"Tags could not be saved. Check that the notes folder is writable.");
             } else {
-                EndDialog(dialog, IDOK);
+                if (editor->note->external_conflict && editor->note->conflict_prompt_dismissed) {
+                    editor->note->conflict_prompt_dismissed = FALSE;
+                }
+                if (!save_note(editor->note)) {
+                    if (editor->note->external_conflict) {
+                        EndDialog(dialog, IDOK);
+                        prompt_external_conflict_if_needed(editor->note);
+                    } else {
+                        report_error(dialog, L"Tags could not be saved. Check that the notes folder is writable.");
+                    }
+                } else {
+                    EndDialog(dialog, IDOK);
+                }
             }
             return TRUE;
         }
@@ -1781,12 +1814,19 @@ static void note_command(Note *note, UINT command) {
         DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_TITLE), note->window, title_dialog, (LPARAM)note);
     } else if (command == CMD_TAGS) {
         TagEditor editor = {0};
+        reload_if_changed_externally_while_clean(note);
         editor.note = note;
         DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_TAGS), note->window, tags_dialog, (LPARAM)&editor);
     } else if (command == CMD_DATE) {
         show_note_calendar(note);
     } else if (command == CMD_SAVE_NOW) {
-        if (!save_note(note)) report_error(note->window, L"The note could not be saved.");
+        if (note->external_conflict) {
+            note->conflict_prompt_dismissed = FALSE;
+            prompt_external_conflict_if_needed(note);
+        } else if (!save_note(note)) {
+            if (note->external_conflict) prompt_external_conflict_if_needed(note);
+            else report_error(note->window, L"The note could not be saved.");
+        }
     } else if (command == CMD_EXPORT_MD) {
         export_markdown_copy(note);
     } else if (command == CMD_PIN) {
@@ -1963,10 +2003,21 @@ static BOOL reload_note_from_store(Note *note) {
     note->save_failed = FALSE;
     note->external_conflict = FALSE;
     note->external_deleted = FALSE;
+    note->conflict_prompt_dismissed = FALSE;
     note->ready = TRUE;
 
     layout(note);
     InvalidateRect(note->window, NULL, TRUE);
+    return TRUE;
+}
+
+static BOOL reload_if_changed_externally_while_clean(Note *note) {
+    if (!note || !note->ready || note->dirty || note->tags_dirty || note->external_conflict || !note->record.persisted) {
+        return FALSE;
+    }
+    if (!store_record_changed_on_disk(&app_store, &note->record)) return FALSE;
+    if (!reload_note_from_store(note)) return FALSE;
+    archive_changed(note->record.id, TRUE, ARCHIVE_TAGS_CHANGED);
     return TRUE;
 }
 
@@ -2002,6 +2053,7 @@ static BOOL resolve_conflict_keep(Note *note) {
     note->tags_dirty = FALSE;
     note->external_conflict = FALSE;
     note->external_deleted = FALSE;
+    note->conflict_prompt_dismissed = FALSE;
     save_layout(note, TRUE);
     layout(note);
     InvalidateRect(note->window, NULL, TRUE);
@@ -2014,11 +2066,84 @@ static void resolve_conflict_close(Note *note) {
     note->dirty = 0;
     note->tags_dirty = FALSE;
     note->layout_dirty = FALSE;
+    note->save_failed = FALSE;
     note->external_conflict = FALSE;
     note->external_deleted = FALSE;
+    note->conflict_prompt_dismissed = FALSE;
     store_discard_deleted_record(&app_store, note->record.id);
     archive_changed(note->record.id, FALSE, ARCHIVE_TAGS_CHANGED);
     destroy_note(note);
+}
+
+static BOOL apply_conflict_choice(Note *note, int choice) {
+    if (!note) return FALSE;
+    if (choice == CONFLICT_CHOICE_RELOAD) {
+        if (note->external_deleted) {
+            resolve_conflict_close(note);
+            return TRUE;
+        }
+        return resolve_conflict_reload(note);
+    }
+    if (choice == CONFLICT_CHOICE_OVERWRITE) {
+        return resolve_conflict_keep(note);
+    }
+    KillTimer(note->window, SAVE_TIMER);
+    note->conflict_prompt_dismissed = TRUE;
+    return TRUE;
+}
+
+static void prompt_external_conflict_if_needed(Note *note) {
+    HWND owner;
+    int choice = CONFLICT_CHOICE_KEEP_OPEN;
+    if (!note || !note->external_conflict || note->showing_conflict_dialog || note->conflict_prompt_dismissed) {
+        return;
+    }
+    owner = note->window;
+    note->showing_conflict_dialog = TRUE;
+    if (conflict_prompt_hook) {
+        choice = conflict_prompt_hook(note, note->external_deleted);
+    } else if (!testing) {
+        TASKDIALOGCONFIG dialog = {0};
+        const TASKDIALOG_BUTTON modified_buttons[] = {
+            {CONFLICT_CHOICE_RELOAD, L"Reload from Disk\nDiscard unsaved edits in memory and load the updated .md file."},
+            {CONFLICT_CHOICE_OVERWRITE, L"Overwrite Disk\nSave your in-memory edits over the file on disk."},
+            {CONFLICT_CHOICE_KEEP_OPEN, L"Keep Open\nClose this alert without retrying autosave."}
+        };
+        const TASKDIALOG_BUTTON deleted_buttons[] = {
+            {CONFLICT_CHOICE_OVERWRITE, L"Overwrite Disk\nRecreate the .md file on disk with your in-memory edits."},
+            {CONFLICT_CHOICE_RELOAD, L"Close Note\nDiscard your in-memory edits and close this note."},
+            {CONFLICT_CHOICE_KEEP_OPEN, L"Keep Open\nClose this alert without retrying autosave."}
+        };
+        int selected = IDCANCEL;
+        HRESULT hr;
+        dialog.cbSize = sizeof(dialog);
+        dialog.hwndParent = owner;
+        dialog.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+        dialog.pszWindowTitle = L"Jotilla MD";
+        dialog.pszMainIcon = TD_WARNING_ICON;
+        if (note->external_deleted) {
+            dialog.pszMainInstruction = L"This note was removed outside Jotilla MD";
+            dialog.pszContent = L"Choose how to resolve the conflict.";
+            dialog.pButtons = deleted_buttons;
+            dialog.cButtons = ARRAYSIZE(deleted_buttons);
+            dialog.nDefaultButton = CONFLICT_CHOICE_OVERWRITE;
+        } else {
+            dialog.pszMainInstruction = L"This note changed outside Jotilla MD";
+            dialog.pszContent = L"Choose how to resolve the conflict.";
+            dialog.pButtons = modified_buttons;
+            dialog.cButtons = ARRAYSIZE(modified_buttons);
+            dialog.nDefaultButton = CONFLICT_CHOICE_RELOAD;
+        }
+        hr = TaskDialogIndirect(&dialog, &selected, NULL, NULL);
+        if (SUCCEEDED(hr) && (selected == CONFLICT_CHOICE_RELOAD || selected == CONFLICT_CHOICE_OVERWRITE)) {
+            choice = selected;
+        } else {
+            choice = CONFLICT_CHOICE_KEEP_OPEN;
+        }
+    }
+    if (!IsWindow(owner) || (Note *)GetWindowLongPtrW(owner, GWLP_USERDATA) != note) return;
+    note->showing_conflict_dialog = FALSE;
+    apply_conflict_choice(note, choice);
 }
 
 static LRESULT CALLBACK note_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -2237,7 +2362,14 @@ static LRESULT CALLBACK note_proc(HWND window, UINT message, WPARAM wparam, LPAR
         }
         return 0;
     case WM_TIMER:
-        if (wparam == SAVE_TIMER) save_note(note);
+        if (wparam == SAVE_TIMER) {
+            if (note->external_conflict) {
+                KillTimer(window, SAVE_TIMER);
+                prompt_external_conflict_if_needed(note);
+            } else if (!save_note(note) && note->external_conflict) {
+                prompt_external_conflict_if_needed(note);
+            }
+        }
         return 0;
     case WM_CTLCOLOREDIT:
         SetTextColor((HDC)wparam, ink_color(note));
@@ -2330,18 +2462,48 @@ static LRESULT CALLBACK note_proc(HWND window, UINT message, WPARAM wparam, LPAR
         if (wparam == HTCAPTION) { note_command(note, CMD_TITLE); return 0; }
         break;
     case WM_ACTIVATE:
-        if (LOWORD(wparam) != WA_INACTIVE) remember_note(note);
-        else if (note->shortcuts_hint) shortcuts_hint_hide(note->shortcuts_hint);
+        if (LOWORD(wparam) != WA_INACTIVE) {
+            remember_note(note);
+            reload_if_changed_externally_while_clean(note);
+        } else if (note->shortcuts_hint) shortcuts_hint_hide(note->shortcuts_hint);
         break;
     case WM_SETFOCUS:
         if (!note->collapsed) SetFocus(note->edit);
         return 0;
     case WM_CLOSE:
-        if (note->external_conflict) {
-            report_error(window, L"This note changed outside Jotilla MD. Use Reload, Keep, or Close in the note banner to resolve the conflict.");
+        if (note->external_conflict || note->save_failed) {
+            BOOL was_deleted = note->external_deleted;
+            KillTimer(window, SAVE_TIMER);
+            note->dirty = 0;
+            note->tags_dirty = FALSE;
+            note->layout_dirty = FALSE;
+            note->save_failed = FALSE;
+            note->external_conflict = FALSE;
+            note->external_deleted = FALSE;
+            note->conflict_prompt_dismissed = FALSE;
+            if (was_deleted) {
+                store_discard_deleted_record(&app_store, note->record.id);
+                archive_changed(note->record.id, FALSE, ARCHIVE_TAGS_CHANGED);
+            } else if (note->record.persisted) {
+                save_layout(note, FALSE);
+            }
+            destroy_note(note);
             return 0;
         }
-        if (!save_note(note) || (note->record.persisted && !save_layout(note, FALSE))) {
+        if (!save_note(note)) {
+            if (note->external_conflict) {
+                prompt_external_conflict_if_needed(note);
+                if (IsWindow(window) && (Note *)GetWindowLongPtrW(window, GWLP_USERDATA) == note &&
+                    !note->external_conflict && !note->dirty && !note->tags_dirty) {
+                    if (note->record.persisted) save_layout(note, FALSE);
+                    destroy_note(note);
+                }
+                return 0;
+            }
+            report_error(window, L"This note could not be saved. Check that the notes folder is writable.\nThe note will stay open.");
+            return 0;
+        }
+        if (note->record.persisted && !save_layout(note, FALSE)) {
             report_error(window, L"This note could not be saved. Check that the notes folder is writable.\nThe note will stay open.");
             return 0;
         }
@@ -2596,7 +2758,7 @@ static BOOL save_all_non_conflicted(void) {
     Note *note;
     BOOL ok = TRUE;
     for (note = notes; note; note = note->next) {
-        if (note->external_conflict) continue;
+        if (note->external_conflict || note->save_failed) continue;
         if (!save_note(note)) ok = FALSE;
     }
     return ok;
@@ -2606,7 +2768,8 @@ static BOOL save_all(void) {
     Note *note;
     BOOL ok = TRUE, cfg_dirty = FALSE;
     for (note = notes; note; note = note->next) {
-        if (!save_note(note)) ok = FALSE;
+        if (note->external_conflict || note->save_failed) continue;
+        if (!save_note(note) && !note->external_conflict) ok = FALSE;
     }
     if (wcscmp(last_note, saved_last_note) != 0) {
         char *u8 = NULL;
@@ -2656,7 +2819,19 @@ static BOOL open_archived_note(const wchar_t *id) {
 
 static BOOL delete_archived_note(const wchar_t *id) {
     Note *note = find_note(id);
-    if (note && !save_note(note)) return FALSE;
+    if (note && !note->external_conflict && !note->save_failed) {
+        if (!save_note(note) && !note->external_conflict) return FALSE;
+    }
+    if (note) {
+        KillTimer(note->window, SAVE_TIMER);
+        note->dirty = 0;
+        note->tags_dirty = FALSE;
+        note->layout_dirty = FALSE;
+        note->save_failed = FALSE;
+        note->external_conflict = FALSE;
+        note->external_deleted = FALSE;
+        note->conflict_prompt_dismissed = FALSE;
+    }
     if (!store_remove_note(&app_store, id)) return FALSE;
     if (note) destroy_note(note);
     archive_changed(id, FALSE, ARCHIVE_TAGS_CHANGED);

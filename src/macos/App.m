@@ -157,6 +157,7 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
                 if ([panel runModal]==NSModalResponseOK && panel.URL) {
                     BOOL detected=NO;
                     if (![self.store setSyncRoot:panel.URL detectedExistingRoutes:&detected error:&error]) JNError(error);
+                    else [self updateWatcher];
                 } else {
                     [self.store saveMetadata:NULL];
                 }
@@ -264,7 +265,20 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     if (service.status==SMAppServiceStatusRequiresApproval) [SMAppService openSystemSettingsLoginItems];
 }
 - (void)paletteCommand:(id)sender { (void)sender; JNNote *note=(JNNote *)NSApp.keyWindow.windowController; if([note isKindOfClass:JNNote.class]) [note showPalette:nil]; }
-- (void)saveAll:(id)sender { (void)sender; NSError *error=nil; if(![self flush:&error]) JNError(error); }
+- (void)saveAll:(id)sender {
+    (void)sender;
+    NSError *error = nil;
+    if (![self flushNonConflicted:&error] && error) {
+        BOOL handledConflict = NO;
+        for (JNNote *note in self.notes.allValues) {
+            if (note.externalConflict && !note.conflictAlertDismissed) {
+                [note presentConflictAlertIfNeeded];
+                handledConflict = YES;
+            }
+        }
+        if (!handledConflict) JNError(error);
+    }
+}
 - (void)noteCommand:(NSMenuItem *)item {
     JNNote *note=(JNNote *)NSApp.keyWindow.windowController;
     if (![note isKindOfClass:JNNote.class]) return;
@@ -331,7 +345,8 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
 - (void)changed { [_browser refresh]; }
 - (void)changedRecord:(JNRecord *)record { [_browser recordChanged:record]; }
 - (void)browse:(id)sender {
-    (void)sender; NSError *error=nil; if (![self flush:&error]) { JNError(error); return; }
+    (void)sender;
+    [self flushNonConflicted:NULL];
     if (!_browser) _browser=[[JNBrowser alloc] initWithApp:self];
     JNActivate(); [_browser showNotes]; [_browser showWindow:nil]; [_browser.window makeKeyAndOrderFront:nil];
 }
@@ -343,6 +358,18 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
         _recentDirty=NO;
     }
     return YES;
+}
+- (BOOL)flushNonConflicted:(NSError **)error {
+    BOOL ok = YES;
+    for (JNNote *note in self.notes.allValues) {
+        if (note.externalConflict || note.saveFailed) continue;
+        if (![note flush:error]) ok = NO;
+    }
+    if (ok && _recentDirty) {
+        if (![self.store saveMetadata:error]) return NO;
+        _recentDirty = NO;
+    }
+    return ok;
 }
 - (BOOL)switchDirectory:(NSURL *)directory {
     if ([directory.URLByResolvingSymlinksInPath.URLByStandardizingPath isEqual:self.store.directory]) return YES;
@@ -429,7 +456,7 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
     JNExternalChangeSet *changes = [self.store reconcileExternalChangesAtPaths:changedPaths
                                                                  isRecordDirty:^BOOL(JNRecord *record) {
         JNNote *note = self.notes[record.identifier];
-        return note ? note.dirty : NO;
+        return note ? (note.dirty || note.externalConflict) : NO;
     } error:&error];
     if (!changes || !changes.hasChanges) return;
 
@@ -484,7 +511,13 @@ static OSStatus hotkey(EventHandlerCallRef handler, EventRef event, void *contex
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     (void)sender; NSError *error=nil;
-    if (![self flush:&error]) { JNError(error); return NSTerminateCancel; }
+    if (![self flushNonConflicted:&error]) {
+        BOOL onlyConflict = NO;
+        for (JNNote *note in self.notes.allValues) {
+            if (note.externalConflict) { onlyConflict = YES; break; }
+        }
+        if (!onlyConflict) { JNError(error); return NSTerminateCancel; }
+    }
     _quitting=YES; return NSTerminateNow;
 }
 - (BOOL)createWelcomeNoteIfNeeded {

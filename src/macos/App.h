@@ -12,6 +12,12 @@ FOUNDATION_EXPORT NSFont *JNFont(CGFloat size, BOOL bold);
 FOUNDATION_EXPORT NSString *JNPaletteName(NSInteger index);
 FOUNDATION_EXPORT NSRect JNConstrainFrame(NSRect frame, NSRect visible);
 
+typedef NS_ENUM(NSInteger, JNConflictChoice) {
+    JNConflictChoiceReload = 0,
+    JNConflictChoiceOverwrite = 1,
+    JNConflictChoiceKeepOpen = 2
+};
+
 @interface JNNote : NSWindowController <NSWindowDelegate, NSTextViewDelegate>
 @property(nonatomic, strong, readonly) JNRecord *record;
 @property(nonatomic, strong, readonly) NSTextView *editor;
@@ -20,14 +26,19 @@ FOUNDATION_EXPORT NSRect JNConstrainFrame(NSRect frame, NSRect visible);
 @property(nonatomic, readonly) BOOL collapsed;
 @property(nonatomic, readonly) BOOL pinned;
 @property(nonatomic, readonly) BOOL dirty;
+@property(nonatomic, readonly) BOOL saveFailed;
 @property(nonatomic, readonly) BOOL externalConflict;
 @property(nonatomic, readonly) BOOL externalDeleted;
+@property(nonatomic, readonly) BOOL conflictAlertDismissed;
 - (void)toggleScrolling:(nullable id)sender;
 - (nullable instancetype)initWithRecord:(JNRecord *)record app:(JNApp *)app fresh:(BOOL)fresh error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)flush:(NSError * _Nullable * _Nullable)error;
 - (void)rebindRecord:(JNRecord *)record;
 - (BOOL)reloadFromStore:(NSError * _Nullable * _Nullable)error;
+- (BOOL)reloadIfChangedExternallyWhileClean;
 - (void)notifyExternalConflictDeleted:(BOOL)deleted;
+- (void)presentConflictAlertIfNeeded;
+- (BOOL)applyConflictChoice:(JNConflictChoice)choice error:(NSError * _Nullable * _Nullable)error;
 - (void)resolveConflictReload:(nullable id)sender;
 - (void)resolveConflictKeep:(nullable id)sender;
 - (void)resolveConflictClose:(nullable id)sender;
@@ -70,6 +81,7 @@ FOUNDATION_EXPORT NSRect JNConstrainFrame(NSRect frame, NSRect visible);
 @property(nonatomic) BOOL startup;
 @property(nonatomic, strong, nullable) NSURL *initialDirectory;
 @property(nonatomic, readonly) NSInteger sessionPalette;
+@property(nonatomic, copy, nullable) JNConflictChoice (^conflictPromptHandler)(JNNote *note, BOOL deleted);
 - (void)usePalette:(NSInteger)palette;
 - (void)defaultPalette:(NSMenuItem *)sender;
 - (void)revealArchive:(nullable id)sender;
@@ -90,6 +102,7 @@ FOUNDATION_EXPORT NSRect JNConstrainFrame(NSRect frame, NSRect visible);
 - (void)reload:(nullable id)sender;
 - (void)handleExternalFileChanges:(nullable NSSet<NSString *> *)changedPaths;
 - (BOOL)flush:(NSError * _Nullable * _Nullable)error;
+- (BOOL)flushNonConflicted:(NSError * _Nullable * _Nullable)error;
 - (void)openRecord:(JNRecord *)record activate:(BOOL)activate;
 - (void)changed;
 - (void)changedRecord:(JNRecord *)record;

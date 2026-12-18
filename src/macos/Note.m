@@ -258,6 +258,7 @@ static const CGFloat kConflictBarHeight = 28.0;
     NSTimer *_saveTimer;
     BOOL _dirty, _layoutDirty, _ready, _collapsed, _pinned, _transforming;
     BOOL _externalConflict, _externalDeleted;
+    BOOL _showingConflictAlert, _conflictAlertDismissed;
     CGFloat _expandedHeight;
     NSInteger _palette, _color;
     BOOL _saveFailed, _scrolling;
@@ -272,8 +273,10 @@ static const CGFloat kConflictBarHeight = 28.0;
 - (BOOL)collapsed { return _collapsed; }
 - (BOOL)pinned { return _pinned; }
 - (BOOL)dirty { return _dirty; }
+- (BOOL)saveFailed { return _saveFailed; }
 - (BOOL)externalConflict { return _externalConflict; }
 - (BOOL)externalDeleted { return _externalDeleted; }
+- (BOOL)conflictAlertDismissed { return _conflictAlertDismissed; }
 
 - (NSColor *)currentInk {
     return JNColor(palette_ink((int)_palette, (int)_color));
@@ -472,11 +475,28 @@ static const CGFloat kConflictBarHeight = 28.0;
 - (void)schedule {
     [_saveTimer invalidate];
     _saveTimer = nil;
-    if (_externalConflict) return;
+    if (_externalConflict) {
+        if (_conflictAlertDismissed || _showingConflictAlert) return;
+        __weak JNNote *weakSelf = self;
+        _saveTimer = [NSTimer scheduledTimerWithTimeInterval:kSaveDebounceInterval repeats:NO block:^(NSTimer *timer) {
+            (void)timer;
+            JNNote *note = weakSelf;
+            if (note) [note presentConflictAlertIfNeeded];
+        }];
+        return;
+    }
     __weak JNNote *weakSelf = self;
     _saveTimer = [NSTimer scheduledTimerWithTimeInterval:kSaveDebounceInterval repeats:NO block:^(NSTimer *timer) {
         (void)timer; NSError *error = nil; JNNote *note = weakSelf;
-        if (note && ![note flush:&error]) { note->_bar.caption = @"Save failed — retry from menu"; note->_bar.needsDisplay = YES; JNError(error); }
+        if (note && ![note flush:&error]) {
+            if (note.externalConflict) {
+                [note presentConflictAlertIfNeeded];
+            } else {
+                note->_bar.caption = @"Save failed — retry from menu";
+                note->_bar.needsDisplay = YES;
+                JNError(error);
+            }
+        }
     }];
 }
 
@@ -544,14 +564,31 @@ static const CGFloat kConflictBarHeight = 28.0;
     (void)notification;
     if (!_ready) return;
     _dirty = YES;
+    if (_externalConflict && _conflictAlertDismissed) _conflictAlertDismissed = NO;
     if (!_transforming && ![_editor.undoManager isUndoing] && ![_editor.undoManager isRedoing] && !_editor.hasMarkedText) {
         [self tryMarkdownInputTrigger];
     }
     [self schedule];
 }
 
-- (void)windowDidBecomeKey:(NSNotification *)notification { (void)notification; if (_ready) [self.app rememberNote:self]; }
-- (void)windowDidResignKey:(NSNotification *)notification { (void)notification; [_shortcutsHint hide]; if(_ready && !_externalConflict) { NSError *error=nil; if(![self flush:&error]) JNError(error); } }
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    (void)notification;
+    if (_ready) {
+        [self.app rememberNote:self];
+        [self reloadIfChangedExternallyWhileClean];
+    }
+}
+- (void)windowDidResignKey:(NSNotification *)notification {
+    (void)notification;
+    [_shortcutsHint hide];
+    if (_ready && !_externalConflict && !_showingConflictAlert) {
+        NSError *error = nil;
+        if (![self flush:&error]) {
+            if (_externalConflict) [self presentConflictAlertIfNeeded];
+            else JNError(error);
+        }
+    }
+}
 - (void)windowDidChangeScreen:(NSNotification *)notification { (void)notification; [_shortcutsHint hide]; [_picker close]; }
 - (void)windowDidResize:(NSNotification *)notification { (void)notification; [_shortcutsHint hide]; [self layoutContentViews]; [self geometryChanged]; }
 - (void)windowDidMove:(NSNotification *)notification { (void)notification; [_shortcutsHint hide]; [self geometryChanged]; }
@@ -571,7 +608,7 @@ static const CGFloat kConflictBarHeight = 28.0;
     [_saveTimer invalidate]; _saveTimer = nil;
     if (_externalConflict) {
         if (error) {
-            *error = [NSError errorWithDomain:@"Jotilla" code:1 userInfo:@{NSLocalizedDescriptionKey:@"This note changed outside Jotilla MD. Use Reload or Keep in the note banner to resolve the conflict."}];
+            *error = [NSError errorWithDomain:@"Jotilla" code:1 userInfo:@{NSLocalizedDescriptionKey:@"This note changed outside Jotilla MD. Reload from Disk, Overwrite Disk, or Keep Open to resolve the conflict."}];
         }
         return NO;
     }
@@ -579,6 +616,12 @@ static const CGFloat kConflictBarHeight = 28.0;
     [self populateSettingsFromWindow];
     BOOL exists = [NSFileManager.defaultManager fileExistsAtPath:[self.app.store URLForRecord:_record].path];
     BOOL ok = _dirty ? [self.app.store save:_record text:_editor.textStorage error:error] : !exists || [self.app.store saveMetadata:error];
+    if (!ok && _dirty && self.app.store.lastSaveConflict) {
+        BOOL deleted = ![NSFileManager.defaultManager fileExistsAtPath:[self.app.store URLForRecord:_record].path];
+        _saveFailed = YES;
+        [self notifyExternalConflictDeleted:deleted];
+        return NO;
+    }
     _saveFailed=!ok;
     if(!ok) [self applyTheme];
     if (ok) { BOOL changed = _dirty; _dirty = _layoutDirty = NO; [self applyTheme]; if (changed) [self.app changedRecord:_record]; }
@@ -623,6 +666,7 @@ static const CGFloat kConflictBarHeight = 28.0;
     _saveFailed = NO;
     _externalConflict = NO;
     _externalDeleted = NO;
+    _conflictAlertDismissed = NO;
     _ready = YES;
 
     [self layoutContentViews];
@@ -634,6 +678,13 @@ static const CGFloat kConflictBarHeight = 28.0;
         [_scroll.contentView scrollToPoint:target];
         [_scroll reflectScrolledClipView:_scroll.contentView];
     }
+    return YES;
+}
+- (BOOL)reloadIfChangedExternallyWhileClean {
+    if (!_ready || _dirty || _externalConflict || !_record.persisted) return NO;
+    if (![self.app.store recordChangedOnDisk:_record]) return NO;
+    if (![self reloadFromStore:NULL]) return NO;
+    [self.app changedRecord:_record];
     return YES;
 }
 - (void)notifyExternalConflictDeleted:(BOOL)deleted {
@@ -657,35 +708,91 @@ static const CGFloat kConflictBarHeight = 28.0;
     [self layoutContentViews];
     [self applyTheme];
 }
-- (void)resolveConflictReload:(id)sender {
-    (void)sender;
-    NSError *error = nil;
-    if (![self reloadFromStore:&error]) {
-        JNError(error);
-        return;
+- (void)presentConflictAlertIfNeeded {
+    if (!_externalConflict || _showingConflictAlert || _conflictAlertDismissed) return;
+    _showingConflictAlert = YES;
+    JNConflictChoice choice = JNConflictChoiceKeepOpen;
+    if (self.app.conflictPromptHandler) {
+        choice = self.app.conflictPromptHandler(self, _externalDeleted);
+    } else {
+        NSAlert *alert = [NSAlert new];
+        alert.alertStyle = NSAlertStyleWarning;
+        if (_externalDeleted) {
+            alert.messageText = @"This note was removed outside Jotilla MD";
+            alert.informativeText = @"Choose how to resolve the conflict:\n• Overwrite Disk recreates the file with your edits.\n• Close Note discards your edits and closes this window.\n• Keep Open closes this alert without retrying autosave.";
+            [alert addButtonWithTitle:@"Overwrite Disk"];
+            [alert addButtonWithTitle:@"Close Note"];
+            [alert addButtonWithTitle:@"Keep Open"];
+            NSModalResponse r = [alert runModal];
+            if (r == NSAlertFirstButtonReturn) choice = JNConflictChoiceOverwrite;
+            else if (r == NSAlertSecondButtonReturn) choice = JNConflictChoiceReload;
+            else choice = JNConflictChoiceKeepOpen;
+        } else {
+            alert.messageText = @"This note changed outside Jotilla MD";
+            alert.informativeText = @"Choose how to resolve the conflict:\n• Reload from Disk discards your unsaved edits and loads the updated file.\n• Overwrite Disk saves your edits over the file on disk.\n• Keep Open closes this alert without retrying autosave.";
+            [alert addButtonWithTitle:@"Reload from Disk"];
+            [alert addButtonWithTitle:@"Overwrite Disk"];
+            [alert addButtonWithTitle:@"Keep Open"];
+            NSModalResponse r = [alert runModal];
+            if (r == NSAlertFirstButtonReturn) choice = JNConflictChoiceReload;
+            else if (r == NSAlertSecondButtonReturn) choice = JNConflictChoiceOverwrite;
+            else choice = JNConflictChoiceKeepOpen;
+        }
     }
-    [self.app changedRecord:_record];
+    _showingConflictAlert = NO;
+    NSError *error = nil;
+    if (![self applyConflictChoice:choice error:&error] && error) {
+        JNError(error);
+    }
 }
-- (void)resolveConflictKeep:(id)sender {
-    (void)sender;
+- (BOOL)applyConflictChoice:(JNConflictChoice)choice error:(NSError **)error {
+    if (choice == JNConflictChoiceKeepOpen) {
+        [_saveTimer invalidate];
+        _saveTimer = nil;
+        _conflictAlertDismissed = YES;
+        return YES;
+    }
+    if (choice == JNConflictChoiceReload) {
+        if (_externalDeleted) {
+            [self resolveConflictClose:nil];
+            return YES;
+        }
+        if (![self reloadFromStore:error]) return NO;
+        [self.app changedRecord:_record];
+        return YES;
+    }
     [_saveTimer invalidate];
     _saveTimer = nil;
     [self populateSettingsFromWindow];
-    NSError *error = nil;
-    BOOL ok = [self.app.store forceSave:_record text:_editor.textStorage error:&error];
+    BOOL ok = [self.app.store forceSave:_record text:_editor.textStorage error:error];
     _saveFailed = !ok;
     if (!ok) {
         [self applyTheme];
-        JNError(error);
-        return;
+        return NO;
     }
     _dirty = NO;
     _layoutDirty = NO;
     _externalConflict = NO;
     _externalDeleted = NO;
+    _conflictAlertDismissed = NO;
     [self layoutContentViews];
     [self applyTheme];
     [self.app changedRecord:_record];
+    return YES;
+}
+- (void)resolveConflictReload:(id)sender {
+    (void)sender;
+    NSError *error = nil;
+    if (![self applyConflictChoice:JNConflictChoiceReload error:&error]) {
+        JNError(error);
+    }
+}
+- (void)resolveConflictKeep:(id)sender {
+    (void)sender;
+    NSError *error = nil;
+    if (![self applyConflictChoice:JNConflictChoiceOverwrite error:&error]) {
+        JNError(error);
+    }
 }
 - (void)resolveConflictClose:(id)sender {
     (void)sender;
@@ -693,8 +800,10 @@ static const CGFloat kConflictBarHeight = 28.0;
     _saveTimer = nil;
     _dirty = NO;
     _layoutDirty = NO;
+    _saveFailed = NO;
     _externalConflict = NO;
     _externalDeleted = NO;
+    _conflictAlertDismissed = NO;
     [self.app.store discardConflictedDeletedRecord:_record];
     [self detach];
     [self.app closeNote:self];
@@ -713,8 +822,43 @@ static const CGFloat kConflictBarHeight = 28.0;
     else [self.window orderFront:nil];
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender {
-    (void)sender; NSError *error = nil;
-    if (![self flush:&error]) { JNError(error); return NO; }
+    (void)sender;
+    if (_externalConflict || _saveFailed) {
+        [_saveTimer invalidate];
+        _saveTimer = nil;
+        BOOL wasDeleted = _externalDeleted;
+        _dirty = NO;
+        _layoutDirty = NO;
+        _saveFailed = NO;
+        _externalConflict = NO;
+        _externalDeleted = NO;
+        _conflictAlertDismissed = NO;
+        if (wasDeleted) {
+            [self.app.store discardConflictedDeletedRecord:_record];
+        } else {
+            _record.settings[@"open"] = @"0";
+            [self.app.store saveMetadata:NULL];
+        }
+        [self detach];
+        [self.app closeNote:self];
+        return YES;
+    }
+    NSError *error = nil;
+    if (![self flush:&error]) {
+        if (_externalConflict) {
+            [self presentConflictAlertIfNeeded];
+            if (!_externalConflict && !_dirty && self.window.isVisible) {
+                _record.settings[@"open"] = @"0";
+                [self.app.store saveMetadata:NULL];
+                [self detach];
+                [self.app closeNote:self];
+                return YES;
+            }
+            return NO;
+        }
+        JNError(error);
+        return NO;
+    }
     _record.settings[@"open"] = @"0";
     if (![self.app.store saveMetadata:&error]) { _record.settings[@"open"] = @"1"; JNError(error); return NO; }
     [self detach]; [self.app closeNote:self]; return YES;
@@ -739,18 +883,26 @@ static const CGFloat kConflictBarHeight = 28.0;
     (void)sender; NSString *title = JNAsk(@"Note title",_record.title);
     if (!title) return;
     [self setTitleValue:[[JNPlain(title) componentsSeparatedByString:@"\n"] componentsJoinedByString:@" "]];
-    _dirty = YES; [self applyTheme]; [self schedule];
+    _dirty = YES;
+    if (_externalConflict && _conflictAlertDismissed) _conflictAlertDismissed = NO;
+    [self applyTheme]; [self schedule];
 }
 - (void)tags:(id)sender {
-    (void)sender; NSString *input = JNEditTags(_record,self.app.store);
+    (void)sender;
+    [self reloadIfChangedExternallyWhileClean];
+    NSString *input = JNEditTags(_record,self.app.store);
     if (!input) return; NSError *error = nil;
     NSString *tags = JNNormalizeTags(input,&error);
     if (!tags) { JNError(error); return; }
     _record.tags = tags; _dirty = YES;
+    if (_externalConflict && _conflictAlertDismissed) _conflictAlertDismissed = NO;
     NSString *trimmedTitle = [_record.title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSString *trimmedBody = [_editor.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (_record.persisted || trimmedTitle.length || trimmedBody.length) {
-        if (![self flush:&error]) JNError(error);
+        if (![self flush:&error]) {
+            if (_externalConflict) [self presentConflictAlertIfNeeded];
+            else JNError(error);
+        }
     } else {
         [self schedule];
     }
@@ -1355,7 +1507,19 @@ static const CGFloat kConflictBarHeight = 28.0;
     if (palette >= 0) { [self.app usePalette:palette]; if (_palette != palette) _color = 0; _palette = palette; _dirty = _layoutDirty = YES; [self applyTheme]; [self schedule]; }
 }
 - (void)opacity:(NSMenuItem *)item { self.window.alphaValue = item.tag/100.0; [self geometryChanged]; }
-- (void)retry:(id)sender { (void)sender; NSError *error = nil; if (![self flush:&error]) JNError(error); }
+- (void)retry:(id)sender {
+    (void)sender;
+    if (_externalConflict) {
+        _conflictAlertDismissed = NO;
+        [self presentConflictAlertIfNeeded];
+        return;
+    }
+    NSError *error = nil;
+    if (![self flush:&error]) {
+        if (_externalConflict) [self presentConflictAlertIfNeeded];
+        else JNError(error);
+    }
+}
 - (void)exportCopy:(id)sender {
     (void)sender; NSSavePanel *panel = [NSSavePanel savePanel];
     panel.nameFieldStringValue = _record.title.length ? [_record.title stringByAppendingPathExtension:@"md"] : @"Note copy.md";

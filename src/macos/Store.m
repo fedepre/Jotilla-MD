@@ -504,11 +504,13 @@ static NSString *desiredManagedFilename(JNRecord *record, NSString *derivedTitle
     NSString *_routesHash;
     NSDictionary *_savedState;
     int _lock;
+    BOOL _lastSaveConflict;
 }
 
 @synthesize directory = _directory, localConfigURL = _localConfigURL, syncRootURL = _syncRootURL,
             routesFileURL = _routesFileURL, defaultRelativeDir = _defaultRelativeDir,
-            folders = _folders, configuredRoutes = _configuredRoutes, sharedTags = _sharedTags;
+            folders = _folders, configuredRoutes = _configuredRoutes, sharedTags = _sharedTags,
+            lastSaveConflict = _lastSaveConflict;
 
 - (nullable instancetype)initWithDirectory:(NSURL *)directory error:(NSError **)error {
     NSURL *canon = canonicalFolderURL(directory);
@@ -1185,6 +1187,28 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
     return attributed;
 }
 
+- (BOOL)recordChangedOnDisk:(JNRecord *)record {
+    if (!record || !record.persisted) return NO;
+    NSString *expected = _versions[record.identifier];
+    if (!expected || [expected isEqual:@"missing"]) return NO;
+    NSURL *currentURL = [self URLForRecord:record];
+    NSString *diskVer = version(currentURL);
+    if ([diskVer isEqual:@"missing"] || [diskVer isEqual:expected]) return NO;
+    NSString *expectedHash = _hashes[record.identifier];
+    if (expectedHash) {
+        NSNumber *sz = nil;
+        [currentURL getResourceValue:&sz forKey:NSURLFileSizeKey error:NULL];
+        if (!sz || sz.unsignedLongLongValue <= 64 * 1024 * 1024) {
+            NSData *diskData = [NSData dataWithContentsOfURL:currentURL];
+            if (diskData && [sha256Hex(diskData) isEqual:expectedHash]) {
+                _versions[record.identifier] = diskVer;
+                return NO;
+            }
+        }
+    }
+    return YES;
+}
+
 - (BOOL)saveMetadata:(NSError **)error {
     if (![version(_localConfigURL) isEqual:_stateVersion]) {
         return fail(error, @"Archive metadata changed outside Jotilla MD. Reload the archive before editing further.");
@@ -1328,6 +1352,7 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
 }
 
 - (BOOL)save:(JNRecord *)record text:(NSAttributedString *)text error:(NSError **)error {
+    _lastSaveConflict = NO;
     NSURL *currentURL = [self URLForRecord:record];
     NSString *expected = _versions[record.identifier] ?: @"missing";
     NSString *diskVer = version(currentURL);
@@ -1342,12 +1367,14 @@ static BOOL collectFoldersAndRoutes(const CfgLocalConfig *localCfg,
                     NSData *diskData = [NSData dataWithContentsOfURL:currentURL];
                     if (diskData && [sha256Hex(diskData) isEqual:expectedHash]) {
                         sameContent = YES;
+                        _versions[record.identifier] = diskVer;
                     }
                 }
             }
         }
         if (!sameContent) {
-            return fail(error, @"This note changed outside Jotilla MD. Export your edit as a copy, then reload the archive.");
+            _lastSaveConflict = YES;
+            return fail(error, @"This note changed outside Jotilla MD. Reload from Disk, Overwrite Disk, or Keep Open to resolve the conflict.");
         }
     }
     if (![version(_localConfigURL) isEqual:_stateVersion]) {
